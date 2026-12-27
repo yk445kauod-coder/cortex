@@ -763,8 +763,21 @@
 - `every_native_survives_hostile_arguments_without_panicking` discovers natives from the binary under test; switching branches mid-build yields false CTX003 failures.
 - A cancelled duplicate check keeps a PR UNSTABLE; rerun just that job with `POST /actions/jobs/<id>/rerun` (`gh run rerun` reruns the whole run).
 - macOS-intel CI job takes ~45 min (cargo test + arm64 cross build) and can sit long in post-checkout cleanup; do not cancel it.
-- Local env: toolchain `/workspace/toolbin/{rustup,cargo}`, `CARGO_TARGET_DIR=/workspace/toolbin/target`, binary `/workspace/toolbin/target/debug/cortex`.
-- Plain shells here have RLIMIT_AS=800 MB: cargo/rustc/gh can OOM. Workaround: a fresh `tmux new-session -d` server has no such cap. Do not try to raise the limit.
+- Local env: the 2026-12-27 sandbox has Rust in `~/.cargo` (stable 1.101.0) and no `RLIMIT_AS` cap. Older sandboxes used `/workspace/toolbin/{rustup,cargo}` + `/workspace/toolbin/target` and capped plain shells at 800 MB, where a fresh `tmux new-session -d` lifted the cap.
+- Never run two `cargo test` sessions against one `CARGO_TARGET_DIR`; cargo locking plus catalog package installs makes both crawl.
 - Clippy 1.101 lints that fail `-D warnings` under `--all-targets`: `unnecessary_sort_by` (use `sort_by_key`), `useless_vec` (arrays), `manual_is_multiple_of` (`is_multiple_of`). The old `#[allow]`s are unused on the 1.88 CI pin, hence `unused_attributes`.
 - CI runs the v2 parser via `cortex-runtime --features syntax-v2`, not `--all-features` (all-features pulls `objc2` on Linux). `/api/health` must bypass the IDE token middleware. `deny.toml` ignores `RUSTSEC-2026-0543` and `RUSTSEC-2026-0555` (chrono) until a replacement is chosen.
 - #367 (sandbox escape) is closed; #113 (typed errors) is open.
+
+## Exceptions shipped (2026-12-27)
+- #552 squash `285fd93` closed #529: typed `catch Kind`, user error classes,
+  GC-rooted class cache.
+- PR #553 adds `RuntimeError::with_payload` + `Vm::runtime_error_with_data`
+  (wraps `{code,message,kind,data}` at raise time) and `Vm::dict_value`;
+  `char_at`/`char_code_at` carry index/length. Do not add a `data` field to
+  `RuntimeError`: it crosses clippy's 128-byte `result_large_err` limit.
+- GitHub closes an issue when a PR body contains `close #N` even inside
+  "Does not close #N"; avoid that substring unless closing is intended.
+- QA findings #537 (forged `CTX000`) and #535 (inline comment coverage) were
+  already fixed by #545; that audit snapshot was stale. Verify current `main`
+  before implementing an old finding.
