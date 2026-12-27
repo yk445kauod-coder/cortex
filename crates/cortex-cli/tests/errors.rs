@@ -193,3 +193,110 @@ fn test_command_does_not_pass_a_thrown_exit_code() {
         .assert()
         .failure();
 }
+
+#[test]
+fn typed_catch_binds_only_its_kind() {
+    run_source(
+        "try {\n  show 1 / 0\n} catch ValueError e {\n  show error_code(e)\n  show error_kind(e)\n}\n",
+    )
+    .success()
+    .stdout("CTX301\nValueError\n");
+}
+
+#[test]
+fn typed_catch_mismatch_propagates_to_an_outer_handler() {
+    run_source(
+        "try {\n  try {\n    show \"a\" + 1\n  } catch ValueError e {\n    show \"wrong\"\n  }\n} catch TypeError e {\n  show \"outer \" + error_code(e)\n}\n",
+    )
+    .success()
+    .stdout("outer CTX302\n");
+}
+
+#[test]
+fn typed_catch_matches_a_thrown_dict_kind() {
+    run_source(
+        "try {\n  throw {\"kind\": \"ValueError\", \"message\": \"m\", \"code\": \"CTX301\"}\n} catch ValueError e {\n  show \"dict\"\n}\n",
+    )
+    .success()
+    .stdout("dict\n");
+}
+
+#[test]
+fn user_error_class_is_caught_by_its_builtin_base() {
+    run_source(
+        "class MyError inherit ValueError {\n  func init m {\n    me.message = m\n    me.data = [4, 2]\n  }\n}\ntry {\n  throw MyError(\"boom\")\n} catch ValueError e {\n  show error_kind(e)\n  show error_message(e)\n  show error_data(e)\n}\n",
+    )
+    .success()
+    .stdout("ValueError\nboom\n[4, 2]\n");
+}
+
+#[test]
+fn user_error_class_is_caught_by_an_ancestor_class() {
+    run_source(
+        "class Base inherit Error {\n}\nclass Child inherit Base {\n}\ntry {\n  throw Child()\n} catch Base e {\n  show \"base\"\n}\n",
+    )
+    .success()
+    .stdout("base\n");
+}
+
+#[test]
+fn reraised_error_object_keeps_its_class() {
+    run_source(
+        "class MyError inherit ValueError {\n}\ntry {\n  try {\n    throw MyError()\n  } catch Error e {\n    throw e\n  }\n} catch MyError e {\n  show \"still MyError\"\n}\n",
+    )
+    .success()
+    .stdout("still MyError\n");
+}
+
+#[test]
+fn typed_catch_mismatch_still_runs_finally() {
+    run_source(
+        "try {\n  show \"a\" + 1\n} catch ValueError e {\n  show \"wrong\"\n} else {\n  show \"else\"\n} finally {\n  show \"cleanup\"\n}\n",
+    )
+    .failure()
+    .stdout("cleanup\n")
+    .stderr(predicate::str::contains("error[CTX302]"));
+}
+
+#[test]
+fn typed_catch_rejects_an_unknown_error_class() {
+    run_source("try {\n  show 1\n} catch Nope e {\n  show \"x\"\n}\n")
+        .failure()
+        .stderr(predicate::str::contains("CTX003"));
+}
+
+#[test]
+fn bare_typed_catch_accepts_a_builtin_class() {
+    run_source(
+        "try {\n  throw ValueError(\"bare\")\n} catch ValueError {\n  show \"bare builtin\"\n}\n",
+    )
+    .success()
+    .stdout("bare builtin\n");
+}
+
+#[test]
+fn bare_typed_catch_accepts_a_user_class() {
+    run_source(
+        "class MyError inherit ValueError {\n}\ntry {\n  throw MyError()\n} catch MyError {\n  show \"bare user\"\n}\n",
+    )
+    .success()
+    .stdout("bare user\n");
+}
+
+#[test]
+fn a_non_class_global_as_a_kind_compiles_and_then_mismatches() {
+    run_source("set Nope to 5\ntry {\n  show 1 / 0\n} catch Nope e {\n  show \"wrong\"\n}\n")
+        .failure()
+        .stderr(
+            predicate::str::contains("error[CTX301]").and(predicate::str::contains("CTX003").not()),
+        );
+}
+
+#[test]
+fn builtin_error_class_cache_survives_gc_between_catches() {
+    run_source(
+        "try {\n  throw ValueError(\"first\")\n} catch {\n  show \"first\"\n}\nset junk to []\nrepeat 5000 times {\n  set junk to [1, 2, 3]\n}\ntry {\n  throw ValueError(\"second\")\n} catch ValueError e {\n  show error_message(e)\n}\n",
+    )
+    .success()
+    .stdout("first\nsecond\n");
+}

@@ -82,6 +82,9 @@ pub enum Stmt {
     },
     Try {
         body: Block,
+        /// Optional error class/kind the handler is restricted to, e.g.
+        /// `catch ValueError e`. `None` catches every error.
+        catch_kind: Option<String>,
         catch_name: Option<String>,
         catch_body: Block,
         has_catch: bool,

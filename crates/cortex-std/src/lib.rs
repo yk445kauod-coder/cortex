@@ -46,6 +46,8 @@ static NATIVES: &[(&str, u8, NativeFn)] = &[
     ("error_data", 1, native_error_data),
     ("error_cause", 1, native_error_cause),
     ("_raise_from", 2, native_raise_from),
+    ("_error_class", 1, native_error_class),
+    ("_error_matches", 2, native_error_matches),
     ("abs", 1, native_abs),
     ("min", 2, native_min),
     ("max", 2, native_max),
@@ -369,6 +371,7 @@ static AI_NATIVES: &[(&str, u8, NativeFn)] = &[
 static AI_NATIVES: &[(&str, u8, NativeFn)] = &[];
 
 static OPTIONAL_NATIVES: &[(&str, u8, u8, NativeFn)] = &[
+    ("_error_init", 1, 2, native_error_init),
     ("read_key", 0, 1, io::read_key),
     ("set", 0, 1, collections::set_new),
     ("add", 2, 2, collections::set_add),
@@ -917,22 +920,12 @@ fn native_error_message(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeErr
 
 fn native_error_kind(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
     let value = *one(vm, args)?;
-    if let Value::Obj(id) = value {
-        match vm.heap_get(id).clone() {
-            Object::Str(_) | Object::Dict(_) => {
-                if let Some(kind) = vm.heap_text(id, "kind") {
-                    return Ok(vm.alloc_string(kind));
-                }
-                let (code, _) = vm.error_parts(value);
-                let kind = cortex_vm::error::kind_for_code(code);
-                return Ok(vm.alloc_string(kind.to_string()));
-            }
-            _ => {}
-        }
+    if let Some(kind) = vm.error_kind_name(value) {
+        return Ok(vm.alloc_string(kind));
     }
     Err(type_error(
         vm,
-        "error_kind expects a caught error (text or dict)",
+        "error_kind expects a caught error (text, dict or error instance)",
     ))
 }
 
@@ -943,6 +936,9 @@ fn native_error_cause(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError
             // A plain or re-raised error carries no cause.
             Object::Str(_) => return Ok(Value::Null),
             Object::Dict(_) => return Ok(vm.heap_field(id, "cause").unwrap_or(Value::Null)),
+            Object::Instance(_) => {
+                return Ok(vm.instance_field(id, "cause").unwrap_or(Value::Null));
+            }
             _ => {}
         }
     }
@@ -957,6 +953,13 @@ fn native_error_cause(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError
 fn native_raise_from(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
     let value = *one(vm, args)?;
     let cause = *args.get(1).unwrap_or(&Value::Null);
+    // An error object keeps its own class and records the cause in place.
+    if let Value::Obj(id) = value
+        && matches!(vm.heap_get(id), Object::Instance(_))
+    {
+        vm.set_instance_field(id, "cause", cause);
+        return Ok(value);
+    }
     let (code, message, data) = match value {
         Value::Obj(id) => match vm.heap_get(id).clone() {
             Object::Str(text) => match text.split_once(':') {
@@ -1014,13 +1017,68 @@ fn native_error_data(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError>
             // A plain or re-raised error carries no data.
             Object::Str(_) => return Ok(Value::Null),
             Object::Dict(_) => return Ok(vm.heap_field(id, "data").unwrap_or(Value::Null)),
+            Object::Instance(_) => {
+                return Ok(vm.instance_field(id, "data").unwrap_or(Value::Null));
+            }
             _ => {}
         }
     }
     Err(type_error(
         vm,
-        "error_data expects a caught error (text or dict)",
+        "error_data expects a caught error (text, dict or error instance)",
     ))
+}
+
+/// Backs `catch <Kind>`: the VM owns the kind check, so user code never
+/// compares `error_kind(e)` strings. `kind` is a built-in error class name or
+/// a user class; an instance matches any class in its ancestry.
+fn native_error_matches(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
+    let value = *args.first().unwrap_or(&Value::Null);
+    let target = match args.get(1) {
+        Some(Value::Obj(id)) => match vm.heap_get(*id) {
+            Object::Str(name) => Some(name.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(target) = target else {
+        return Err(type_error(vm, "_error_matches expects a class name"));
+    };
+    let chain = vm
+        .error_kind_chain(value)
+        .unwrap_or_else(|| vec!["RuntimeError".to_string(), "Error".to_string()]);
+    Ok(Value::Bool(chain.iter().any(|name| name == &target)))
+}
+
+/// Materialises a built-in error class (`Error`, `ValueError`, ...) so it can
+/// be used as a base class and constructed as an error object.
+fn native_error_class(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
+    let value = *one(vm, args)?;
+    let name = match value {
+        Value::Obj(id) => match vm.heap_get(id) {
+            Object::Str(name) => name.clone(),
+            _ => return Err(type_error(vm, "_error_class expects a class name")),
+        },
+        _ => return Err(type_error(vm, "_error_class expects a class name")),
+    };
+    vm.builtin_error_class(&name)
+        .ok_or_else(|| type_error(vm, &format!("unknown error class '{name}'")))
+}
+
+/// Native `init` shared by every built-in error class: `me.message = message`.
+fn native_error_init(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
+    let Some(Value::Obj(id)) = args.first().copied() else {
+        return Err(type_error(vm, "error init expects an instance"));
+    };
+    if !matches!(vm.heap_get(id), Object::Instance(_)) {
+        return Err(type_error(vm, "error init expects an instance"));
+    }
+    if let Some(message) = args.get(1).copied()
+        && !matches!(message, Value::Null)
+    {
+        vm.set_instance_field(id, "message", message);
+    }
+    Ok(Value::Obj(id))
 }
 
 /// Runtime errors caught by `try/catch` are text today, but a program may also
@@ -1029,7 +1087,7 @@ fn error_field(vm: &mut Vm, args: &[Value], field: &str) -> Result<Value, Runtim
     let value = *one(vm, args)?;
     if let Value::Obj(id) = value {
         match vm.heap_get(id).clone() {
-            Object::Str(_) | Object::Dict(_) => {
+            Object::Str(_) | Object::Dict(_) | Object::Instance(_) => {
                 // Mirror `throw`: an uncoded or unknown-coded value is raised
                 // as CTX307, so the object must report that code, not the raw
                 // payload.
@@ -1042,7 +1100,7 @@ fn error_field(vm: &mut Vm, args: &[Value], field: &str) -> Result<Value, Runtim
     }
     Err(type_error(
         vm,
-        "error_code/error_message expect a caught error (text or dict)",
+        "error_code/error_message expect a caught error (text, dict or error instance)",
     ))
 }
 

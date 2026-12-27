@@ -15,7 +15,9 @@ assignment := assignable "=" expr
 assignable := IDENT | postfix ("[" expr "]") | postfix "." IDENT
 show_stmt  := "show" expr
 input_stmt := "input" IDENT
-try_stmt   := "try" block "catch" IDENT? block
+try_stmt   := "try" block
+              ("catch" (IDENT IDENT?)? block)?   (* first IDENT is the kind, second the binding *)
+              ["else" block] ["finally" block]
 throw_stmt := ("throw" | "raise") expr
 match_stmt := "match" expr "{" match_arm* "}"
             | "match" expr ":" NEWLINE INDENT match_arm* DEDENT

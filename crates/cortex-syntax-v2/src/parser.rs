@@ -456,17 +456,25 @@ impl Parser<'_> {
         let body = self.parse_block();
         self.skip_newlines();
         let had_catch = self.eat_kw(Keyword::Catch);
-        let (catch_name, catch_body) = if had_catch {
-            let name = match self.peek().kind.clone() {
-                TokenKind::Ident(name) => {
+        let (catch_kind, catch_name, catch_body) = if had_catch {
+            // `catch <Kind> <name>`, `catch <name>`, or bare `catch`.
+            let (kind, name) = match self.peek().kind.clone() {
+                TokenKind::Ident(first) => {
                     self.advance();
-                    Some(name)
+                    match self.peek().kind.clone() {
+                        TokenKind::Ident(second) => {
+                            self.advance();
+                            (Some(first), Some(second))
+                        }
+                        _ => (None, Some(first)),
+                    }
                 }
-                _ => None,
+                _ => (None, None),
             };
-            (name, self.parse_block())
+            (kind, name, self.parse_block())
         } else {
             (
+                None,
                 None,
                 Block {
                     statements: Vec::new(),
@@ -497,6 +505,7 @@ impl Parser<'_> {
         }
         Stmt::Try {
             body,
+            catch_kind,
             catch_name,
             catch_body,
             has_catch: had_catch,

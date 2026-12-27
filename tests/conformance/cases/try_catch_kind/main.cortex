@@ -1,0 +1,16 @@
+class MyError inherit ValueError {
+  func init m {
+    me.message = m
+  }
+}
+
+try {
+  try {
+    throw MyError("boom")
+  } catch TypeError e {
+    show "wrong"
+  }
+} catch ValueError e {
+  show "caught " + error_message(e)
+  show error_kind(e)
+}

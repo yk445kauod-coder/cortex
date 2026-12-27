@@ -108,6 +108,7 @@ struct Compiler<'a> {
     globals: Vec<String>,
     global_indices: HashMap<String, u32>,
     declared_globals: HashSet<String>,
+    declared_classes: HashSet<String>,
     function_indices: HashMap<String, usize>,
     method_indices: HashMap<(String, String), usize>,
     diagnostics: Vec<Diagnostic>,
@@ -161,6 +162,7 @@ impl<'a> Compiler<'a> {
             globals: Vec::new(),
             global_indices: HashMap::new(),
             declared_globals: HashSet::new(),
+            declared_classes: HashSet::new(),
             function_indices,
             method_indices,
             diagnostics,
@@ -240,6 +242,7 @@ impl<'a> Compiler<'a> {
             globals,
             global_indices,
             declared_globals,
+            declared_classes: HashSet::new(),
             function_indices,
             method_indices,
             diagnostics: Vec::new(),
@@ -277,6 +280,20 @@ impl<'a> Compiler<'a> {
     }
 
     fn collect_globals(&mut self) {
+        let classes: Vec<String> = self
+            .program
+            .statements
+            .iter()
+            .filter_map(|statement| match statement {
+                Stmt::Class { name, .. } => Some(name.clone()),
+                Stmt::Decorated { target, .. } => match target.as_ref() {
+                    Stmt::Class { name, .. } => Some(name.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        self.declared_classes.extend(classes);
         let names: Vec<String> = self
             .program
             .statements
@@ -296,6 +313,10 @@ impl<'a> Compiler<'a> {
             self.declared_globals.insert(name.clone());
             self.ensure_global(&name);
         }
+    }
+
+    fn is_error_class_name(&self, name: &str) -> bool {
+        crate::is_error_class(name) || self.declared_classes.contains(name)
     }
 
     fn register_definition(
@@ -1032,24 +1053,52 @@ impl<'a> Compiler<'a> {
             }
             Stmt::Try {
                 body,
+                catch_kind,
                 catch_name,
                 catch_body,
                 has_catch,
                 else_body,
                 finally_body,
-                ..
-            } => self.compile_try(
-                TryParts {
-                    body,
-                    catch_name,
-                    catch_body,
-                    has_catch: *has_catch,
-                    else_body: else_body.as_ref(),
-                    finally_body: finally_body.as_ref(),
-                },
-                ctx,
-                top,
-            ),
+                span,
+            } => {
+                let mut catch_kind = catch_kind.clone();
+                let mut catch_name = catch_name.clone();
+                // `catch ValueError { }` parses the class name as a binding;
+                // recover the kind when the single name denotes a class.
+                if catch_kind.is_none()
+                    && catch_name
+                        .as_deref()
+                        .is_some_and(|name| self.is_error_class_name(name))
+                {
+                    catch_kind = catch_name.take();
+                }
+                // Kind names resolve by name only, so a non-class global with
+                // the same name compiles here and then never matches.
+                if let Some(kind) = catch_kind.as_deref()
+                    && !crate::is_error_class(kind)
+                    && !self.declared_globals.contains(kind)
+                {
+                    self.diagnostics.push(Diagnostic::error(
+                        "CTX003",
+                        format!("unknown error class '{kind}'"),
+                        format!("فئة خطأ غير معروفة '{kind}'"),
+                        *span,
+                    ));
+                }
+                self.compile_try(
+                    TryParts {
+                        body,
+                        catch_kind: &catch_kind,
+                        catch_name: &catch_name,
+                        catch_body,
+                        has_catch: *has_catch,
+                        else_body: else_body.as_ref(),
+                        finally_body: finally_body.as_ref(),
+                    },
+                    ctx,
+                    top,
+                )
+            }
             Stmt::Throw { value, .. } => {
                 self.expr(value, ctx);
                 ctx.emit(Op::Throw);
@@ -1335,6 +1384,7 @@ impl<'a> Compiler<'a> {
     fn compile_try(&mut self, parts: TryParts<'_>, ctx: &mut FnCtx, top: bool) {
         let TryParts {
             body,
+            catch_kind,
             catch_name,
             catch_body,
             has_catch,
@@ -1353,16 +1403,28 @@ impl<'a> Compiler<'a> {
             let catch_target = ctx.code.len() as u32;
             ctx.patch(begin, catch_target);
             ctx.emit(Op::CatchValue);
-            if let Some(name) = catch_name {
-                let slot = ctx.declare_local(name);
-                ctx.emit(Op::SetLocal(slot));
+            let pending = if catch_kind.is_some() {
+                let pending = self.hidden_local(ctx, "catch_pending");
+                ctx.emit(Op::SetLocal(pending));
+                Some(pending)
             } else {
-                ctx.emit(Op::Pop);
+                None
+            };
+            if let (Some(kind), Some(pending)) = (catch_kind.as_ref(), pending) {
+                self.emit_error_match(ctx, kind, pending);
+                let matched = ctx.emit_placeholder(Op::JumpIfTrue(0));
+                // Wrong kind: re-raise the original error for an outer handler.
+                ctx.emit(Op::GetLocal(pending));
+                ctx.emit(Op::Throw);
+                let matched_target = ctx.code.len() as u32;
+                ctx.patch(matched, matched_target);
+                ctx.emit(Op::GetLocal(pending));
             }
+            self.bind_caught(ctx, catch_name);
             for statement in &catch_body.statements {
                 self.statement(statement, ctx, top);
             }
-            let after_catch = else_body.map(|_| ctx.emit_placeholder(Op::Jump(0)));
+            let leave_catch = ctx.emit_placeholder(Op::Jump(0));
             let else_start = ctx.code.len() as u32;
             ctx.patch(skip, else_start);
             if let Some(block) = else_body {
@@ -1370,10 +1432,8 @@ impl<'a> Compiler<'a> {
                     self.statement(statement, ctx, top);
                 }
             }
-            if let Some(after_catch) = after_catch {
-                let end = ctx.code.len() as u32;
-                ctx.patch(after_catch, end);
-            }
+            let end = ctx.code.len() as u32;
+            ctx.patch(leave_catch, end);
             return;
         };
 
@@ -1399,13 +1459,29 @@ impl<'a> Compiler<'a> {
         let catch_target = ctx.code.len() as u32;
         ctx.patch(begin, catch_target);
         ctx.emit(Op::CatchValue);
+        let mut mismatch_jump: Option<usize> = None;
         let after_catch = if has_catch {
-            if let Some(name) = catch_name {
-                let slot = ctx.declare_local(name);
-                ctx.emit(Op::SetLocal(slot));
-            } else {
-                ctx.emit(Op::Pop);
+            let mut matched = None;
+            let mut catch_pending = None;
+            if let Some(kind) = catch_kind.as_ref() {
+                let tmp = self.hidden_local(ctx, "catch_pending");
+                catch_pending = Some(tmp);
+                ctx.emit(Op::SetLocal(tmp));
+                self.emit_error_match(ctx, kind, tmp);
+                matched = Some(ctx.emit_placeholder(Op::JumpIfTrue(0)));
+                // Wrong kind: stage the error, run `finally`, then re-raise it.
+                ctx.emit(Op::GetLocal(tmp));
+                ctx.emit(Op::SetLocal(pending));
+                ctx.emit(Op::True);
+                ctx.emit(Op::SetLocal(rethrow));
+                mismatch_jump = Some(ctx.emit_placeholder(Op::Jump(0)));
             }
+            if let (Some(matched), Some(tmp)) = (matched, catch_pending) {
+                let matched_target = ctx.code.len() as u32;
+                ctx.patch(matched, matched_target);
+                ctx.emit(Op::GetLocal(tmp));
+            }
+            self.bind_caught(ctx, catch_name);
             let inner = ctx.emit_placeholder(Op::TryBegin(0));
             self.handler_depth += 1;
             for statement in &catch_body.statements {
@@ -1455,6 +1531,9 @@ impl<'a> Compiler<'a> {
         if let Some(after_catch) = after_catch {
             ctx.patch(after_catch, finally_start);
         }
+        if let Some(jump) = mismatch_jump {
+            ctx.patch(jump, finally_start);
+        }
         self.finally_scopes.pop();
         for statement in &finally_body.statements {
             self.statement(statement, ctx, top);
@@ -1465,6 +1544,25 @@ impl<'a> Compiler<'a> {
         ctx.emit(Op::Throw);
         let end = ctx.code.len() as u32;
         ctx.patch(no_throw, end);
+    }
+
+    fn bind_caught(&mut self, ctx: &mut FnCtx, catch_name: &Option<String>) {
+        if let Some(name) = catch_name {
+            let slot = ctx.declare_local(name);
+            ctx.emit(Op::SetLocal(slot));
+        } else {
+            ctx.emit(Op::Pop);
+        }
+    }
+
+    /// Emits `_error_matches(<pending>, "<kind>")`, leaving a bool on the stack.
+    fn emit_error_match(&mut self, ctx: &mut FnCtx, kind: &str, pending: u16) {
+        let callee = ctx.constant(Constant::Str("_error_matches".to_string()));
+        ctx.emit(Op::Const(callee));
+        ctx.emit(Op::GetLocal(pending));
+        let arg = ctx.constant(Constant::Str(kind.to_string()));
+        ctx.emit(Op::Const(arg));
+        ctx.emit(Op::Call(2));
     }
 
     fn hidden_local(&mut self, ctx: &mut FnCtx, prefix: &str) -> u16 {
@@ -1496,6 +1594,14 @@ impl<'a> Compiler<'a> {
             Expr::Ident(name) => {
                 if let Some(local) = ctx.local(name) {
                     ctx.emit(Op::GetLocal(local));
+                } else if !self.declared_globals.contains(name) && crate::is_error_class(name) {
+                    // Built-in error classes are lazily materialised by the VM
+                    // instead of occupying a user global slot.
+                    let callee = ctx.constant(Constant::Str("_error_class".to_string()));
+                    ctx.emit(Op::Const(callee));
+                    let arg = ctx.constant(Constant::Str(name.clone()));
+                    ctx.emit(Op::Const(arg));
+                    ctx.emit(Op::Call(1));
                 } else {
                     let global = self.ensure_global(name);
                     ctx.emit(Op::GetGlobal(global));
@@ -1869,6 +1975,7 @@ fn statement_span(statement: &Stmt) -> Span {
 
 struct TryParts<'a> {
     body: &'a Block,
+    catch_kind: &'a Option<String>,
     catch_name: &'a Option<String>,
     catch_body: &'a Block,
     has_catch: bool,
