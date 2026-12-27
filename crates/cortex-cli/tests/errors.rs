@@ -264,3 +264,39 @@ fn typed_catch_rejects_an_unknown_error_class() {
         .failure()
         .stderr(predicate::str::contains("CTX003"));
 }
+
+#[test]
+fn bare_typed_catch_accepts_a_builtin_class() {
+    run_source(
+        "try {\n  throw ValueError(\"bare\")\n} catch ValueError {\n  show \"bare builtin\"\n}\n",
+    )
+    .success()
+    .stdout("bare builtin\n");
+}
+
+#[test]
+fn bare_typed_catch_accepts_a_user_class() {
+    run_source(
+        "class MyError inherit ValueError {\n}\ntry {\n  throw MyError()\n} catch MyError {\n  show \"bare user\"\n}\n",
+    )
+    .success()
+    .stdout("bare user\n");
+}
+
+#[test]
+fn a_non_class_global_as_a_kind_compiles_and_then_mismatches() {
+    run_source("set Nope to 5\ntry {\n  show 1 / 0\n} catch Nope e {\n  show \"wrong\"\n}\n")
+        .failure()
+        .stderr(
+            predicate::str::contains("error[CTX301]").and(predicate::str::contains("CTX003").not()),
+        );
+}
+
+#[test]
+fn builtin_error_class_cache_survives_gc_between_catches() {
+    run_source(
+        "try {\n  throw ValueError(\"first\")\n} catch {\n  show \"first\"\n}\nset junk to []\nrepeat 5000 times {\n  set junk to [1, 2, 3]\n}\ntry {\n  throw ValueError(\"second\")\n} catch ValueError e {\n  show error_message(e)\n}\n",
+    )
+    .success()
+    .stdout("first\nsecond\n");
+}

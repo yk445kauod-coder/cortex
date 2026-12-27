@@ -426,6 +426,9 @@ only when no error was caught; `finally` runs after `catch` and before an error
 from the handler is re-raised. `catch Kind error` runs the handler only for
 errors of that kind: a mismatch re-raises the original error to an enclosing
 handler (and still runs `finally`). `catch` without a kind catches everything.
+`catch Kind { ... }` without a binding is accepted when `Kind` is a built-in
+error class or a class declared in the same program; otherwise a lone name is
+read as the binding. Write `catch Kind error` when in doubt.
 A single `try` accepts one `catch` clause; nest blocks to dispatch on several
 kinds.
 `Error`, `ValueError`, `TypeError`, `IndexError`, `RuntimeError`,

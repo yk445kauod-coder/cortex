@@ -4191,6 +4191,7 @@ impl Vm {
     fn collect_gc(&mut self) {
         let mut roots = self.stack.clone();
         roots.extend(self.globals.iter().flatten().copied());
+        roots.extend(self.error_classes.values().map(|id| Value::Obj(*id)));
         roots.extend(self.exception.iter().copied());
         roots.extend(self.exit_hooks.iter().copied());
         if let Some(future) = self.active_future {
@@ -4479,5 +4480,47 @@ mod host_tests {
             NullHost.stat(link.to_str().unwrap()).unwrap().kind,
             "symlink"
         );
+    }
+}
+
+#[cfg(test)]
+mod gc_tests {
+    use super::{Host, Object, Value, Vm};
+
+    struct NullHost;
+
+    impl Host for NullHost {
+        fn write(&mut self, _text: &str) {}
+        fn read_line(&mut self, _prompt: &str) -> Option<String> {
+            None
+        }
+    }
+
+    #[test]
+    fn cached_builtin_error_classes_are_gc_roots() {
+        let parsed = cortex_syntax::parser::parse(cortex_syntax::lexer::lex("", 0).tokens, 0);
+        let module = cortex_bytecode::compile(&parsed.program, "test").expect("compile");
+        let mut vm = Vm::new(module, Box::new(NullHost));
+        let first = match vm.builtin_error_class("ValueError").expect("class") {
+            Value::Obj(id) => id,
+            _ => panic!("expected an object"),
+        };
+        for _ in 0..32 {
+            vm.alloc_string("garbage".to_string());
+        }
+        vm.collect_gc();
+        let second = match vm.builtin_error_class("ValueError").expect("class") {
+            Value::Obj(id) => id,
+            _ => panic!("expected an object"),
+        };
+        assert_eq!(first, second);
+        match vm.heap_get(second) {
+            Object::Class(class) => {
+                assert_eq!(class.name, "ValueError");
+                let base = class.base.expect("built-in base");
+                assert!(matches!(vm.heap_get(base), Object::Class(base) if base.name == "Error"));
+            }
+            _ => panic!("cached error class is no longer a class"),
+        }
     }
 }

@@ -28,6 +28,10 @@ Natural-language spellings are aliases, not new semantics:
   `Kind`; a mismatch re-raises the original error to an enclosing handler
   (or `finally`, if present). The kind is checked by the VM from the error's
   class ancestry and family, never by matching message text.
+- `catch Kind { ... }` (no binding) is accepted when the name is a built-in
+  error class or a class declared in the same program; otherwise a lone name
+  is the binding and catches every kind. Write the binding explicitly when in
+  doubt.
 - `Error`, `ValueError`, `TypeError`, `IndexError`, `RuntimeError`,
   `MemoryError`, `RecursionError`, `TimeoutError`, `OverflowError` and
   `CancelledError` are built-in error classes. A user class can inherit one

@@ -108,6 +108,7 @@ struct Compiler<'a> {
     globals: Vec<String>,
     global_indices: HashMap<String, u32>,
     declared_globals: HashSet<String>,
+    declared_classes: HashSet<String>,
     function_indices: HashMap<String, usize>,
     method_indices: HashMap<(String, String), usize>,
     diagnostics: Vec<Diagnostic>,
@@ -161,6 +162,7 @@ impl<'a> Compiler<'a> {
             globals: Vec::new(),
             global_indices: HashMap::new(),
             declared_globals: HashSet::new(),
+            declared_classes: HashSet::new(),
             function_indices,
             method_indices,
             diagnostics,
@@ -240,6 +242,7 @@ impl<'a> Compiler<'a> {
             globals,
             global_indices,
             declared_globals,
+            declared_classes: HashSet::new(),
             function_indices,
             method_indices,
             diagnostics: Vec::new(),
@@ -277,6 +280,20 @@ impl<'a> Compiler<'a> {
     }
 
     fn collect_globals(&mut self) {
+        let classes: Vec<String> = self
+            .program
+            .statements
+            .iter()
+            .filter_map(|statement| match statement {
+                Stmt::Class { name, .. } => Some(name.clone()),
+                Stmt::Decorated { target, .. } => match target.as_ref() {
+                    Stmt::Class { name, .. } => Some(name.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        self.declared_classes.extend(classes);
         let names: Vec<String> = self
             .program
             .statements
@@ -296,6 +313,10 @@ impl<'a> Compiler<'a> {
             self.declared_globals.insert(name.clone());
             self.ensure_global(&name);
         }
+    }
+
+    fn is_error_class_name(&self, name: &str) -> bool {
+        crate::is_error_class(name) || self.declared_classes.contains(name)
     }
 
     fn register_definition(
@@ -1040,7 +1061,20 @@ impl<'a> Compiler<'a> {
                 finally_body,
                 span,
             } => {
-                if let Some(kind) = catch_kind
+                let mut catch_kind = catch_kind.clone();
+                let mut catch_name = catch_name.clone();
+                // `catch ValueError { }` parses the class name as a binding;
+                // recover the kind when the single name denotes a class.
+                if catch_kind.is_none()
+                    && catch_name
+                        .as_deref()
+                        .is_some_and(|name| self.is_error_class_name(name))
+                {
+                    catch_kind = catch_name.take();
+                }
+                // Kind names resolve by name only, so a non-class global with
+                // the same name compiles here and then never matches.
+                if let Some(kind) = catch_kind.as_deref()
                     && !crate::is_error_class(kind)
                     && !self.declared_globals.contains(kind)
                 {
@@ -1054,8 +1088,8 @@ impl<'a> Compiler<'a> {
                 self.compile_try(
                     TryParts {
                         body,
-                        catch_kind,
-                        catch_name,
+                        catch_kind: &catch_kind,
+                        catch_name: &catch_name,
                         catch_body,
                         has_catch: *has_catch,
                         else_body: else_body.as_ref(),
