@@ -343,6 +343,9 @@ finally:
 - `throw err` on a caught error keeps its code, and
   `throw {"code": "CTX304", "message": "missing row", "data": row}` raises that
   code with a payload read back through `error_data`.
+- A VM error with structured context (such as `char_at`'s index and length)
+  binds a dict carrying `code`, `message`, `kind` and `data`, so the handler can
+  read that context through `error_data`.
 - `throw "wrapper" from err` attaches the original error as the cause; read it
   with `error_cause(new_err)` (a dict with its own code/message/data).
 - A thrown value keeps its original type.

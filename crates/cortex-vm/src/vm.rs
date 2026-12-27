@@ -858,6 +858,52 @@ impl Vm {
         self.error(code, message_en, message_ar)
     }
 
+    /// A runtime error whose caught value exposes `data` through `error_data`.
+    pub fn runtime_error_with_data(
+        &mut self,
+        code: &'static str,
+        message_en: impl Into<String>,
+        message_ar: impl Into<String>,
+        data: Value,
+    ) -> RuntimeError {
+        let message_en = message_en.into();
+        let message_ar = message_ar.into();
+        let base = self.stack.len();
+        self.stack.push(data);
+        let code_value = self.alloc_string(code.to_string());
+        self.stack.push(code_value);
+        let message_value = self.alloc_string(message_en.clone());
+        self.stack.push(message_value);
+        let kind = self.alloc_string(crate::error::kind_for_code(code).to_string());
+        self.stack.push(kind);
+        let payload = self.dict_value(&[
+            ("code", code_value),
+            ("message", message_value),
+            ("kind", kind),
+            ("data", data),
+        ]);
+        self.stack.truncate(base);
+        self.error(code, message_en, message_ar)
+            .with_payload(payload)
+    }
+
+    /// Build a dict from string keys, keeping the values reachable while the
+    /// keys are allocated.
+    pub fn dict_value(&mut self, pairs: &[(&str, Value)]) -> Value {
+        let base = self.stack.len();
+        for (_, value) in pairs {
+            self.stack.push(*value);
+        }
+        let mut entries = Vec::with_capacity(pairs.len());
+        for (key, value) in pairs {
+            let key = self.alloc_string((*key).to_string());
+            entries.push((key, *value));
+        }
+        let dict = self.alloc_object_value(Object::Dict(DictValue::new(entries)));
+        self.stack.truncate(base);
+        dict
+    }
+
     pub fn graphics(&self) -> Option<&Graphics> {
         self.graphics.as_ref()
     }
