@@ -7,6 +7,11 @@ Versioning: breaking changes require a major release.
 ## [Unreleased]
 
 ### Added
+- `catch Kind err` runs a handler only for errors of that kind; a mismatch
+  re-raises the original error (after `finally`). Built-in error classes
+  (`Error`, `ValueError`, `TypeError`, ...) can be used as bases for user error
+  classes (`class MyError inherit ValueError`), and kind dispatch follows the
+  class ancestry in the VM instead of matching message text.
 - `try` accepts a `finally` block that runs after `catch`, before an error
   from the handler is re-raised, and before `return`/`break`/`continue` leaves
   the block; `try`/`finally` without `catch` is allowed.

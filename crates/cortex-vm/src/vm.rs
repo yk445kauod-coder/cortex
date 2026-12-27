@@ -394,6 +394,7 @@ pub struct Vm {
     stack: Vec<Value>,
     frames: Vec<Frame>,
     natives: HashMap<&'static str, Native>,
+    error_classes: HashMap<String, ObjId>,
     allocations: usize,
     gc_threshold: usize,
     handlers: Vec<Handler>,
@@ -508,6 +509,7 @@ impl Vm {
             stack: Vec::new(),
             frames: Vec::new(),
             natives: HashMap::new(),
+            error_classes: HashMap::new(),
             allocations: 0,
             gc_threshold: 4096,
             handlers: Vec::new(),
@@ -2207,6 +2209,11 @@ impl Vm {
                     return message;
                 }
             }
+            Object::Instance(_) => {
+                if let Some(message) = self.instance_text(id, "message") {
+                    return message;
+                }
+            }
             _ => {}
         }
         self.value_to_string(value)
@@ -2231,6 +2238,9 @@ impl Vm {
                 .is_some_and(|(code, _)| code.trim() == crate::error::EXIT_CODE),
             Object::Dict(_) => self
                 .heap_text(id, "code")
+                .is_some_and(|code| code.trim() == crate::error::EXIT_CODE),
+            Object::Instance(_) => self
+                .instance_text(id, "code")
                 .is_some_and(|code| code.trim() == crate::error::EXIT_CODE),
             _ => false,
         }
@@ -2257,6 +2267,13 @@ impl Vm {
                     .unwrap_or_else(|| self.value_to_string(value));
                 Some((code, message))
             }
+            Object::Instance(_) => {
+                let code = crate::error::throw_code(self.instance_text(id, "code")?.trim())?;
+                let message = self
+                    .instance_text(id, "message")
+                    .unwrap_or_else(|| self.value_to_string(value));
+                Some((code, message))
+            }
             _ => None,
         }
     }
@@ -2280,6 +2297,140 @@ impl Vm {
     pub fn heap_text(&self, id: ObjId, field: &str) -> Option<String> {
         self.heap_field(id, field)
             .map(|value| self.value_to_string(value))
+    }
+
+    /// Field of an instance by name, or `None` when the object is not an
+    /// instance or the field is absent.
+    pub fn instance_field(&self, id: ObjId, field: &str) -> Option<Value> {
+        let Object::Instance(instance) = self.heap_get(id) else {
+            return None;
+        };
+        instance
+            .fields
+            .iter()
+            .find(|(name, _)| name == field)
+            .map(|(_, value)| *value)
+    }
+
+    /// Text of an instance field, formatted like other values.
+    pub fn instance_text(&self, id: ObjId, field: &str) -> Option<String> {
+        self.instance_field(id, field)
+            .map(|value| self.value_to_string(value))
+    }
+
+    /// Add or replace a field on an instance. Returns `false` for non-instances.
+    pub fn set_instance_field(&mut self, id: ObjId, field: &str, value: Value) -> bool {
+        if !matches!(self.heap.get(id), Object::Instance(_)) {
+            return false;
+        }
+        self.heap.mutate(id, |object| {
+            let Object::Instance(instance) = object else {
+                unreachable!("instance object changed between lookup and update");
+            };
+            if let Some((_, slot)) = instance.fields.iter_mut().find(|(name, _)| name == field) {
+                *slot = value;
+            } else {
+                instance.fields.push((field.to_string(), value));
+            }
+        });
+        true
+    }
+
+    /// Class hierarchy of a caught error from the most specific name to the
+    /// root: `["MyError", "ValueError", "Error"]`. Text and dict errors map to
+    /// their family plus the `Error` root. Returns `None` for non-error values.
+    pub fn error_kind_chain(&self, value: Value) -> Option<Vec<String>> {
+        let Value::Obj(id) = value else {
+            return None;
+        };
+        match self.heap_get(id) {
+            Object::Instance(instance) => {
+                let mut chain = Vec::new();
+                let mut current = Some(instance.class);
+                while let Some(class) = current {
+                    if chain.len() >= 64 {
+                        break;
+                    }
+                    let Object::Class(value) = self.heap_get(class) else {
+                        break;
+                    };
+                    chain.push(value.name.clone());
+                    current = value.base;
+                }
+                Some(chain)
+            }
+            Object::Str(_) => {
+                let (code, _) = self.error_parts(value);
+                Some(vec![
+                    crate::error::kind_for_code(code).to_string(),
+                    "Error".to_string(),
+                ])
+            }
+            Object::Dict(_) => {
+                if let Some(kind) = self.heap_text(id, "kind") {
+                    return Some(vec![kind, "Error".to_string()]);
+                }
+                let code = self
+                    .heap_text(id, "code")
+                    .and_then(|code| crate::error::throw_code(code.trim()))
+                    .unwrap_or("CTX307");
+                Some(vec![
+                    crate::error::kind_for_code(code).to_string(),
+                    "Error".to_string(),
+                ])
+            }
+            _ => None,
+        }
+    }
+
+    /// Family name for a caught error, which is what `error_kind` reports.
+    pub fn error_kind_name(&self, value: Value) -> Option<String> {
+        let chain = self.error_kind_chain(value)?;
+        let is_instance =
+            matches!(value, Value::Obj(id) if matches!(self.heap_get(id), Object::Instance(_)));
+        if is_instance {
+            chain
+                .iter()
+                .find(|name| crate::error::is_error_kind(name))
+                .cloned()
+                .or_else(|| chain.first().cloned())
+        } else {
+            chain.first().cloned()
+        }
+    }
+
+    /// Built-in error class value by name, materialised on first use.
+    pub fn builtin_error_class(&mut self, name: &str) -> Option<Value> {
+        if !cortex_bytecode::is_error_class(name) {
+            return None;
+        }
+        if let Some(id) = self.error_classes.get(name) {
+            return Some(Value::Obj(*id));
+        }
+        let base = if name == "Error" {
+            None
+        } else {
+            self.builtin_error_class("Error")
+                .and_then(|value| match value {
+                    Value::Obj(id) => Some(id),
+                    _ => None,
+                })
+        };
+        let methods = if name == "Error" {
+            let init = self.alloc_string("_error_init".to_string());
+            vec![("init".to_string(), init)]
+        } else {
+            Vec::new()
+        };
+        let Value::Obj(id) = self.alloc_object_value(Object::Class(ClassValue {
+            name: name.to_string(),
+            base,
+            methods,
+        })) else {
+            return None;
+        };
+        self.error_classes.insert(name.to_string(), id);
+        Some(Value::Obj(id))
     }
 
     fn handle_exception(&mut self, error: &RuntimeError) -> bool {
@@ -2598,17 +2749,34 @@ impl Vm {
             let Value::Obj(method_id) = method else {
                 return Err(self.type_error("init is not callable"));
             };
-            let Object::Function(function) = self.heap.get(method_id).clone() else {
-                return Err(self.type_error("init is not callable"));
-            };
-            self.call_proto_kwargs(
-                function.proto,
-                Some(Value::Obj(instance)),
-                args,
-                true,
-                Vec::new(),
-                kwargs,
-            )
+            match self.heap.get(method_id).clone() {
+                Object::Function(function) => self.call_proto_kwargs(
+                    function.proto,
+                    Some(Value::Obj(instance)),
+                    args,
+                    true,
+                    Vec::new(),
+                    kwargs,
+                ),
+                Object::Str(name) => {
+                    // Built-in error classes use a native `init`.
+                    if !kwargs.is_empty() {
+                        return Err(self.error(
+                            "CTX302",
+                            "native init does not accept keyword arguments",
+                            "دالة التهيئة المدمجة لا تقبل وسائط مسمّاة",
+                        ));
+                    }
+                    let mut call_args = Vec::with_capacity(args.len() + 1);
+                    call_args.push(Value::Obj(instance));
+                    call_args.extend(args);
+                    self.invoke_native(&name, call_args)?;
+                    self.pop()?;
+                    self.stack.push(Value::Obj(instance));
+                    Ok(())
+                }
+                _ => Err(self.type_error("init is not callable")),
+            }
         } else {
             self.stack.push(Value::Obj(instance));
             Ok(())

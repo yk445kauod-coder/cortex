@@ -615,7 +615,14 @@ pub fn check_source(source: &str, _name: &str) -> CheckResult {
 }
 
 fn known_natives() -> HashSet<String> {
-    Stdlib::native_names().map(str::to_string).collect()
+    let mut known: HashSet<String> = Stdlib::native_names().map(str::to_string).collect();
+    // Built-in error classes are usable as base classes and values.
+    known.extend(
+        cortex_bytecode::ERROR_CLASS_NAMES
+            .iter()
+            .map(|name| (*name).to_string()),
+    );
+    known
 }
 
 fn runtime_diagnostic(error: RuntimeError, source: Option<&str>) -> Diagnostic {

@@ -1,5 +1,8 @@
 use crate::value::Value;
 
+/// True when `name` is one of the built-in error classes (`Error`, `ValueError`, ...).
+pub use cortex_bytecode::is_error_class as is_error_kind;
+
 /// Sentinel error code raised by `exit(code)` to stop the program.
 pub const EXIT_CODE: &str = "CTX000";
 

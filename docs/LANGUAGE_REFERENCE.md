@@ -403,10 +403,13 @@ There is no `super` keyword; `Base.method(me, args)` is the supported form.
 
 ```cortex
 try {
-  risky()
+  try {
+    risky()
+  } catch ValueError error {
+    show error_kind(error)
+  }
 } catch error {
   show error_code(error)
-  show error_kind(error)
   throw "wrapped" from error
 } else {
   show "no error"
@@ -420,7 +423,16 @@ raise "problem"
 
 `throw` and `raise` are synonyms. `try` catches a thrown value; `else` runs
 only when no error was caught; `finally` runs after `catch` and before an error
-from the handler is re-raised. `throw x from cause` records the cause, which
+from the handler is re-raised. `catch Kind error` runs the handler only for
+errors of that kind: a mismatch re-raises the original error to an enclosing
+handler (and still runs `finally`). `catch` without a kind catches everything.
+A single `try` accepts one `catch` clause; nest blocks to dispatch on several
+kinds.
+`Error`, `ValueError`, `TypeError`, `IndexError`, `RuntimeError`,
+`MemoryError`, `RecursionError`, `TimeoutError`, `OverflowError` and
+`CancelledError` are built-in error classes. A user class can inherit one
+(`class MyError inherit ValueError { ... }`); its instances match that class,
+its built-in base, and `Error`. `throw x from cause` records the cause, which
 `error_cause` returns; `error_cause` and `error_data` return `null` for a plain
 or re-raised error that has neither. `throw ... from` rejects unknown codes and
 `CTX000` with `CTX302`. `error_kind`
