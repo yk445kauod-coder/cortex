@@ -437,7 +437,11 @@ kinds.
 (`class MyError inherit ValueError { ... }`); its instances match that class,
 its built-in base, and `Error`. `throw x from cause` records the cause, which
 `error_cause` returns; `error_cause` and `error_data` return `null` for a plain
-or re-raised error that has neither. `throw ... from` rejects unknown codes and
+or re-raised error that has neither. A VM error that carries structured context
+(for example `char_at` and `char_code_at`) binds a dict with `code`, `message`,
+`kind` and `data`, so `error_data(error)` returns the context
+(`{"index": 99, "length": 3}`); VM errors without context still bind
+`"CTXxxx: message"` text. `throw ... from` rejects unknown codes and
 `CTX000` with `CTX302`. `error_kind`
 names the error family (`ValueError`, `TypeError`, `IndexError`, ...) so code
 does not match message text. Re-throwing a caught error keeps its code, and a

@@ -1,0 +1,6 @@
+try {
+  char_at("abc", 99)
+} catch IndexError e {
+  show error_data(e)["index"]
+  show error_data(e)["length"]
+}

@@ -17,6 +17,14 @@ pub struct RuntimeError {
     pub payload: Option<Value>,
 }
 
+impl RuntimeError {
+    /// Bind `payload` as the value a `catch` handler receives.
+    pub fn with_payload(mut self, payload: Value) -> Self {
+        self.payload = Some(payload);
+        self
+    }
+}
+
 impl std::fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {} (line {})", self.code, self.message_en, self.line)

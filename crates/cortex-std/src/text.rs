@@ -544,24 +544,25 @@ pub fn slug(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
 pub fn char_code_at(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
     let text = text_arg(vm, args, 0, "char_code_at")?;
     let index = int_arg(vm, args, 1, "char_code_at")?;
+    let length = text.chars().count();
+    let data = vm.dict_value(&[
+        ("index", Value::Int(index)),
+        ("length", Value::Int(length as i64)),
+    ]);
     if index < 0 {
-        return Err(vm.runtime_error(
+        return Err(vm.runtime_error_with_data(
             "CTX304",
             format!("char_code_at index out of range: {index}"),
             format!("فهرس char_code_at خارج النطاق: {index}"),
+            data,
         ));
     }
     let Some(ch) = text.chars().nth(index as usize) else {
-        return Err(vm.runtime_error(
+        return Err(vm.runtime_error_with_data(
             "CTX304",
-            format!(
-                "char_code_at index out of range: {index} (length {})",
-                text.chars().count()
-            ),
-            format!(
-                "فهرس char_code_at خارج النطاق: {index} (الطول {})",
-                text.chars().count()
-            ),
+            format!("char_code_at index out of range: {index} (length {length})"),
+            format!("فهرس char_code_at خارج النطاق: {index} (الطول {length})"),
+            data,
         ));
     };
     Ok(Value::Int(ch as i64))
@@ -575,25 +576,26 @@ pub fn code_point_count(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeErr
 pub fn char_at(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
     let text = text_arg(vm, args, 0, "char_at")?;
     let index = int_arg(vm, args, 1, "char_at")?;
+    let length = text.chars().count();
+    let data = vm.dict_value(&[
+        ("index", Value::Int(index)),
+        ("length", Value::Int(length as i64)),
+    ]);
     if index < 0 {
-        return Err(vm.runtime_error(
+        return Err(vm.runtime_error_with_data(
             "CTX304",
             format!("char_at index out of range: {index}"),
             format!("فهرس char_at خارج النطاق: {index}"),
+            data,
         ));
     }
     match text.chars().nth(index as usize) {
         Some(ch) => Ok(vm.alloc_string(ch.to_string())),
-        None => Err(vm.runtime_error(
+        None => Err(vm.runtime_error_with_data(
             "CTX304",
-            format!(
-                "char_at index out of range: {index} (length {})",
-                text.chars().count()
-            ),
-            format!(
-                "فهرس char_at خارج النطاق: {index} (الطول {})",
-                text.chars().count()
-            ),
+            format!("char_at index out of range: {index} (length {length})"),
+            format!("فهرس char_at خارج النطاق: {index} (الطول {length})"),
+            data,
         )),
     }
 }

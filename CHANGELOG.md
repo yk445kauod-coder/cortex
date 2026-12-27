@@ -27,6 +27,9 @@ Versioning: breaking changes require a major release.
   returns it.
 - Re-throwing a caught error (`throw e`) keeps its `CTX` code instead of
   collapsing into `CTX307`; `throw {"code", "message", "data"}` raises that code.
+- VM-raised errors can carry structured context: `char_at` and `char_code_at`
+  include `index` and `length`, and `error_data(err)` reads it even after an
+  inner `finally` or a re-throw. VM errors without context still bind text.
 
 
 ### Fixed

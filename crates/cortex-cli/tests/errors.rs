@@ -66,6 +66,33 @@ fn error_kind_separates_value_and_type_errors() {
 }
 
 #[test]
+fn runtime_error_data_is_available_to_catch() {
+    run_source(
+        "try {\n  char_at(\"abc\", 99)\n} catch IndexError e {\n  show type(e)\n  show error_code(e)\n  show error_kind(e)\n  show error_data(e)[\"index\"]\n  show error_data(e)[\"length\"]\n}\n",
+    )
+    .success()
+    .stdout("dict\nCTX304\nIndexError\n99\n3\n");
+}
+
+#[test]
+fn runtime_error_data_survives_an_inner_finally() {
+    run_source(
+        "try {\n  try {\n    char_at(\"abc\", 99)\n  } finally {\n    show \"cleanup\"\n  }\n} catch e {\n  show error_data(e)[\"length\"]\n}\n",
+    )
+    .success()
+    .stdout("cleanup\n3\n");
+}
+
+#[test]
+fn reraise_preserves_runtime_error_data() {
+    run_source(
+        "try {\n  try {\n    char_at(\"abc\", 99)\n  } catch inner {\n    throw inner\n  }\n} catch outer {\n  show error_data(outer)[\"index\"]\n}\n",
+    )
+    .success()
+    .stdout("99\n");
+}
+
+#[test]
 fn thrown_dict_keeps_code_kind_and_data() {
     run_source(
         "try {\n  throw {\"code\": \"CTX304\", \"message\": \"missing row\", \"data\": [4, 2]}\n} catch e {\n  show error_code(e)\n  show error_kind(e)\n  show error_data(e)\n}\n",
