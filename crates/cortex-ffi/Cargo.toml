@@ -4,5 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "Stable C ABI for embedding the Cortex runtime"
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
+cortex-runtime = { path = "../cortex-runtime", version = "4.1.0" }

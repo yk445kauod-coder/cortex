@@ -21,6 +21,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: C ABI and Python ctypes tests
+        run: bash scripts/test-ffi-python.sh
       - name: Release catalog smoke test
         run: |
           cargo build -p cortex-cli --bin cortex

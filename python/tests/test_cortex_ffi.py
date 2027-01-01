@@ -1,0 +1,128 @@
+"""Tests for the ctypes client.
+
+Run them with scripts/test-ffi-python.sh, which builds the shared library and
+points CORTEX_FFI_LIBRARY at it. Without that variable the engine tests are
+skipped and only the library-discovery tests run.
+"""
+
+import ctypes
+import os
+import pathlib
+import re
+import unittest
+
+import cortex_ffi
+from cortex_ffi import (
+    ERROR_EVAL,
+    ERROR_INVALID_ARGUMENT,
+    LIBRARY_NOT_FOUND,
+    CortexEngine,
+    CortexError,
+)
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
+def library_available():
+    try:
+        cortex_ffi.load_library()
+    except CortexError:
+        return False
+    return True
+
+
+LIBRARY_AVAILABLE = library_available()
+
+
+@unittest.skipUnless(LIBRARY_AVAILABLE, "the cortex-ffi shared library is not available")
+class EngineTests(unittest.TestCase):
+    def test_show_captures_output(self):
+        with CortexEngine() as engine:
+            self.assertEqual(engine.eval("show 2 + 2"), "4\n")
+
+    def test_definitions_persist_across_evals(self):
+        with CortexEngine() as engine:
+            self.assertEqual(engine.eval("set total to 40"), "")
+            self.assertEqual(engine.eval("show total + 2"), "42\n")
+
+    def test_error_carries_status_code_and_diagnostic(self):
+        with CortexEngine() as engine:
+            with self.assertRaises(CortexError) as caught:
+                engine.eval("show missing_value")
+            error = caught.exception
+            self.assertEqual(error.code, ERROR_EVAL)
+            self.assertTrue(
+                error.error_code.startswith("CTX"), "unexpected code %r" % error.error_code
+            )
+            self.assertIn(error.error_code, error.message)
+            # The engine keeps working after a failed snippet.
+            self.assertEqual(engine.eval("show 1 + 1"), "2\n")
+
+    def test_reset_discards_definitions(self):
+        with CortexEngine() as engine:
+            self.assertEqual(engine.eval("set kept to 7"), "")
+            engine.reset()
+            self.assertEqual(engine.output(), "")
+            with self.assertRaises(CortexError) as caught:
+                engine.eval("show kept")
+            self.assertEqual(caught.exception.code, ERROR_EVAL)
+
+    def test_nul_byte_is_rejected(self):
+        with CortexEngine() as engine:
+            with self.assertRaises(CortexError) as caught:
+                engine.eval('show "a\0b"')
+            self.assertEqual(caught.exception.code, ERROR_INVALID_ARGUMENT)
+
+    def test_context_manager_closes_the_engine(self):
+        with CortexEngine() as engine:
+            self.assertFalse(engine.closed)
+        self.assertTrue(engine.closed)
+        with self.assertRaises(CortexError):
+            engine.eval("show 1")
+        engine.close()  # closing twice is safe
+
+    def test_library_version_matches_package(self):
+        self.assertEqual(cortex_ffi.version(), cortex_ffi.__version__)
+
+
+class LibraryDiscoveryTests(unittest.TestCase):
+    def test_missing_path_is_reported(self):
+        with self.assertRaises(CortexError) as caught:
+            cortex_ffi.load_library("/nonexistent/libcortex_ffi.so")
+        self.assertEqual(caught.exception.code, LIBRARY_NOT_FOUND)
+        self.assertEqual(caught.exception.error_code, "CORTEX_FFI_LIBRARY_NOT_FOUND")
+
+    def test_environment_variable_selects_the_library(self):
+        previous = os.environ.get(cortex_ffi.LIBRARY_ENV)
+        os.environ[cortex_ffi.LIBRARY_ENV] = "/nonexistent/libcortex_ffi.so"
+        try:
+            with self.assertRaises(CortexError) as caught:
+                CortexEngine()
+        finally:
+            if previous is None:
+                del os.environ[cortex_ffi.LIBRARY_ENV]
+            else:
+                os.environ[cortex_ffi.LIBRARY_ENV] = previous
+        self.assertEqual(caught.exception.code, LIBRARY_NOT_FOUND)
+
+    def test_library_without_the_abi_is_rejected(self):
+        # pythonapi is a real shared library that exports no cortex_engine_*.
+        with self.assertRaises(CortexError) as caught:
+            CortexEngine(library=ctypes.pythonapi)
+        self.assertEqual(caught.exception.error_code, "CORTEX_FFI_LIBRARY_INCOMPATIBLE")
+
+
+class PackagingTests(unittest.TestCase):
+    def test_pyproject_version_matches_package(self):
+        text = (REPO_ROOT / "python" / "pyproject.toml").read_text(encoding="utf-8")
+        match = re.search(r'^version = "([^"]+)"', text, re.MULTILINE)
+        self.assertIsNotNone(match, "pyproject.toml has no version")
+        self.assertEqual(match.group(1), cortex_ffi.__version__)
+
+    def test_public_names_are_exported(self):
+        for name in cortex_ffi.__all__:
+            self.assertTrue(hasattr(cortex_ffi, name), "missing export %s" % name)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,28 @@
+# Python client for the Cortex C ABI. The package is pure Python (ctypes): it has
+# no compiler requirement and no wheel-native dependency. It loads the
+# libcortex_ffi shared library at runtime, from CORTEX_FFI_LIBRARY or the
+# platform loader.
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cortex-ffi"
+# Keep in sync with [workspace.package] version in Cargo.toml.
+version = "4.2.7"
+description = "Python client for the Cortex C ABI (ctypes)"
+requires-python = ">=3.9"
+license = { text = "MIT OR Apache-2.0" }
+keywords = ["cortex", "ffi", "ctypes", "embedding"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Rust",
+  "Topic :: Software Development :: Interpreters",
+]
+
+[project.urls]
+Homepage = "https://github.com/yk445kauod-coder/cortex"
+Documentation = "https://github.com/yk445kauod-coder/cortex/blob/main/docs/FFI.md"
+
+[tool.setuptools]
+packages = ["cortex_ffi"]
