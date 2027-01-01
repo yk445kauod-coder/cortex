@@ -933,6 +933,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "cortex-ai",
+ "cortex-bytecode",
  "cortex-gpu",
  "cortex-vm",
  "crossterm",
