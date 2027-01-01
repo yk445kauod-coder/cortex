@@ -68,5 +68,11 @@ func reagent_percent_yield actual theoretical {
 }
 
 func reagent_ideal_gas pressure volume temperature {
+  if volume <= 0 {
+    throw "reagent_ideal_gas: volume must be positive"
+  }
+  if temperature <= 0 {
+    throw "reagent_ideal_gas: temperature must be positive"
+  }
   return pressure * volume / (0.082057 * temperature)
 }

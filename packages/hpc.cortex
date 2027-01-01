@@ -98,6 +98,9 @@ func hpc_benchmark handler iterations {
 }
 
 func hpc_rank index size {
+  if size <= 0 {
+    throw "hpc_rank: size must be positive"
+  }
   return index % size
 }
 
