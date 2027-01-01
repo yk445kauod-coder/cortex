@@ -3,12 +3,13 @@
 //!
 //! This crate is the only audited `unsafe` boundary in the workspace: every
 //! other crate keeps `#![forbid(unsafe_code)]`. The exported surface is small on
-//! purpose: one opaque engine handle, an eval entry point, an opaque value handle
-//! for primitive call arguments, a call entry point, output and error accessors,
-//! a reset, a version string and an ABI-version accessor. A host creates an
-//! engine, evaluates snippets against it (definitions persist between calls),
-//! calls a function with value handles, reads the captured output, and frees the
-//! values and the engine.
+//! purpose: one opaque engine handle, an eval entry point, a bytecode entry
+//! point, an opaque value handle for primitive call arguments, a call entry
+//! point, output and error accessors, a reset, a version string and an
+//! ABI-version accessor. A host creates an engine, evaluates snippets against it
+//! (definitions persist between calls), optionally runs a precompiled bytecode
+//! module, calls a function with value handles, reads the captured output, and
+//! frees the values and the engine.
 //!
 //! # Ownership
 //!
@@ -52,6 +53,11 @@ pub const CORTEX_ERROR_PANIC: c_int = 3;
 /// The largest number of arguments [`cortex_engine_call`] accepts, matching
 /// `CORTEX_MAX_CALL_ARGS` in `cortex_ffi.h`.
 pub const CORTEX_MAX_CALL_ARGS: usize = 64;
+
+/// The largest bytecode buffer [`cortex_engine_eval_bytecode`] accepts, matching
+/// `CORTEX_MAX_BYTECODE_BYTES` in `cortex_ffi.h`. A larger buffer is rejected
+/// before it is deserialized.
+pub const CORTEX_MAX_BYTECODE_BYTES: usize = 64 * 1024 * 1024;
 
 /// The ABI generation, matching `CORTEX_FFI_ABI_VERSION` in `cortex_ffi.h`.
 ///
@@ -109,6 +115,14 @@ impl CortexEngine {
         self.record(
             outcome,
             "the Cortex runtime panicked while calling the function",
+        )
+    }
+
+    fn eval_bytecode(&mut self, bytes: &[u8]) -> c_int {
+        let outcome = guard(AssertUnwindSafe(|| self.session.eval_bytecode(bytes)));
+        self.record(
+            outcome,
+            "the Cortex runtime panicked while running the bytecode",
         )
     }
 
@@ -258,6 +272,60 @@ pub unsafe extern "C" fn cortex_engine_eval(
     };
 
     engine.eval(name, source)
+}
+
+/// Runs precompiled bytecode from `cortex_bytecode::serialize` on the engine.
+///
+/// The module replaces the engine's whole definition set: a fresh VM is built
+/// for it, so definitions, heap values and frames from earlier evals are
+/// dropped. `bytes` holds `len` bytes; a null `bytes` with a non-zero `len` is
+/// rejected, while `len == 0` goes through the deserializer and reports its
+/// "malformed bytecode" diagnostic. Buffers larger than
+/// [`CORTEX_MAX_BYTECODE_BYTES`] are rejected before deserializing.
+///
+/// Status, output, error code and message follow the same contract as
+/// [`cortex_engine_eval`].
+///
+/// # Safety
+///
+/// `engine` must be a live pointer from [`cortex_engine_new`]; when `len` is
+/// non-zero, `bytes` must point to `len` readable bytes that stay valid for the
+/// duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cortex_engine_eval_bytecode(
+    engine: *mut CortexEngine,
+    bytes: *const u8,
+    len: usize,
+) -> c_int {
+    let Some(engine) = (unsafe { engine.as_mut() }) else {
+        return CORTEX_ERROR_INVALID_ARGUMENT;
+    };
+    engine.output.clear();
+    engine.clear_diagnostics();
+
+    if len > CORTEX_MAX_BYTECODE_BYTES {
+        engine.set_error(
+            CODE_INVALID_ARGUMENT,
+            &format!(
+                "bytecode: at most {CORTEX_MAX_BYTECODE_BYTES} bytes are supported, got {len}"
+            ),
+        );
+        return CORTEX_ERROR_INVALID_ARGUMENT;
+    }
+    let bytecode: &[u8] = if len == 0 {
+        &[]
+    } else if bytes.is_null() {
+        engine.set_error(
+            CODE_INVALID_ARGUMENT,
+            "bytecode: null buffer with a non-zero length",
+        );
+        return CORTEX_ERROR_INVALID_ARGUMENT;
+    } else {
+        // SAFETY: the caller guarantees `len` readable bytes at `bytes`.
+        unsafe { std::slice::from_raw_parts(bytes, len) }
+    };
+
+    engine.eval_bytecode(bytecode)
 }
 
 /// Creates a `null` value handle. Returns null if allocation fails.

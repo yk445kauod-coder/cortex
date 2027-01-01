@@ -842,6 +842,7 @@ dependencies = [
 name = "cortex-ffi"
 version = "4.2.7"
 dependencies = [
+ "cortex-bytecode",
  "cortex-runtime",
 ]
 

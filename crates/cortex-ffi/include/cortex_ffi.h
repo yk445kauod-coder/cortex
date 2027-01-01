@@ -44,6 +44,29 @@
  * the engine's heap during the call: the engine never takes ownership of a
  * handle, so the host frees each one with cortex_value_free().
  *
+ * Running precompiled bytecode
+ * ----------------------------
+ * cortex_engine_eval_bytecode() runs a module serialized by the Cortex
+ * bytecode writer (cortex_bytecode::serialize) instead of parsing source text.
+ * That is how a host ships a prebuilt program, or a toolchain hands a compiled
+ * module to the runtime:
+ *
+ *   // `module.ctbc` holds bytes written by cortex_bytecode::serialize.
+ *   size_t length = 0;
+ *   uint8_t *bytes = read_file("module.ctbc", &length);
+ *   int32_t status = cortex_engine_eval_bytecode(engine, bytes, length);
+ *   // status == CORTEX_OK; read the output like an eval
+ *
+ * A bytecode module replaces the engine's whole definition set: the engine
+ * builds a fresh VM for it, so definitions, heap values and frames from earlier
+ * evals are gone. The engine's limits and capture behaviour are unchanged.
+ * Malformed, truncated or unverifiable bytes are reported as
+ * CORTEX_ERROR_EVAL with a CTX204 diagnostic; nothing is executed. A NULL
+ * buffer with a non-zero length, or a length above CORTEX_MAX_BYTECODE_BYTES,
+ * is rejected with CORTEX_ERROR_INVALID_ARGUMENT before the buffer is read. A
+ * length of zero reaches the deserializer and reports its malformed-container
+ * diagnostic, so it never dereferences the pointer.
+ *
  * Status codes
  * ------------
  *   CORTEX_OK                     0  success; captured output is available
@@ -127,6 +150,10 @@ typedef struct cortex_value cortex_value_t;
 /* Largest argument count cortex_engine_call() accepts. */
 #define CORTEX_MAX_CALL_ARGS 64
 
+/* Largest bytecode buffer cortex_engine_eval_bytecode() accepts (64 MiB). A
+ * larger buffer is rejected before it is deserialized. */
+#define CORTEX_MAX_BYTECODE_BYTES (64u * 1024u * 1024u)
+
 enum {
     CORTEX_OK = 0,
     CORTEX_ERROR_EVAL = 1,
@@ -143,6 +170,15 @@ void cortex_engine_free(cortex_engine_t *engine);
 /* Evaluates one snippet, keeping earlier definitions. Returns a status code. */
 int32_t cortex_engine_eval(cortex_engine_t *engine, const char *name,
                            const char *source);
+
+/* Runs len bytes of precompiled bytecode, replacing the engine's definitions,
+ * heap values and frames with a fresh VM for that module. Returns a status code;
+ * output and error behave exactly as for cortex_engine_eval(). A NULL buffer
+ * with a non-zero len, or a len above CORTEX_MAX_BYTECODE_BYTES, is rejected
+ * with CORTEX_ERROR_INVALID_ARGUMENT; len == 0 reports the deserializer's
+ * malformed-container diagnostic. */
+int32_t cortex_engine_eval_bytecode(cortex_engine_t *engine,
+                                    const uint8_t *bytes, size_t len);
 
 /* Calls a top-level function by name with argc primitive arguments. The engine
  * copies the arguments and never takes ownership of the handles, which the host

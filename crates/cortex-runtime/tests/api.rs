@@ -103,6 +103,53 @@ fn repl_session_calls_a_function_with_primitive_arguments() {
 }
 
 #[test]
+fn repl_session_runs_compiled_bytecode_and_replaces_its_definitions() {
+    let source = "func add(a, b) {\n  return a + b\n}\nshow add(2, 3)\n";
+    let module = compile_source(source, "bytecode").unwrap();
+    let bytes = cortex_bytecode::serialize(&module);
+
+    let mut session = ReplSession::new("<repl>");
+    session.eval("set stale to 1", "<repl>").unwrap();
+
+    let result = session.eval_bytecode(&bytes).unwrap();
+    assert_eq!(result.output, "5\n");
+    assert_eq!(result.value, None);
+
+    // Bytecode replaces the session instead of merging into it.
+    assert!(session.eval("show stale", "<repl>").is_err());
+
+    // Top-level functions are back in the name table, so hosts can call them.
+    let result = session
+        .call("add", &[CallArg::Int(40), CallArg::Int(2)])
+        .unwrap();
+    assert_eq!(result.value.as_deref(), Some("42"));
+}
+
+#[test]
+fn repl_session_rejects_broken_bytecode_and_stays_usable() {
+    let module = compile_source("show 2 + 2\n", "bytecode").unwrap();
+    let bytes = cortex_bytecode::serialize(&module);
+
+    let mut session = ReplSession::new("<repl>");
+
+    let truncated = &bytes[..bytes.len() - 4];
+    let failure = session.eval_bytecode(truncated).unwrap_err();
+    assert_eq!(failure.diagnostics[0].code, "CTX204");
+    assert!(failure.output.is_empty());
+
+    // A container that deserializes but fails verification is a diagnostic too.
+    let mut broken = module.clone();
+    broken.functions[0].code.clear();
+    broken.functions[0].lines.clear();
+    let failure = session
+        .eval_bytecode(&cortex_bytecode::serialize(&broken))
+        .unwrap_err();
+    assert_eq!(failure.diagnostics[0].code, "CTX204");
+
+    assert_eq!(session.eval("show 2 + 2", "<repl>").unwrap().output, "4\n");
+}
+
+#[test]
 fn repl_session_call_reports_unknown_functions_and_keeps_the_session_usable() {
     let mut session = ReplSession::new("<repl>");
     let failure = session.call("missing_function", &[]).unwrap_err();
