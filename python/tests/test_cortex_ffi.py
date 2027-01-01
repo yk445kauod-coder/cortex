@@ -84,6 +84,9 @@ class EngineTests(unittest.TestCase):
     def test_library_version_matches_package(self):
         self.assertEqual(cortex_ffi.version(), cortex_ffi.__version__)
 
+    def test_abi_version_is_one(self):
+        self.assertEqual(cortex_ffi.abi_version(), 1)
+
 
 class LibraryDiscoveryTests(unittest.TestCase):
     def test_missing_path_is_reported(self):

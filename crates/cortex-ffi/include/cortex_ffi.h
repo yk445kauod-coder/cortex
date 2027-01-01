@@ -6,6 +6,7 @@
  * and has no dependency on a Rust toolchain at the call site.
  *
  *   ABI version: CORTEX_FFI_ABI_VERSION (bumped only for breaking changes)
+ *   Runtime ABI check: cortex_engine_abi_version()
  *   Library version: cortex_engine_version()
  *
  * Lifecycle
@@ -127,6 +128,11 @@ const char *cortex_engine_error_message(const cortex_engine_t *engine);
 
 /* Library version as a static NUL-terminated string. */
 const char *cortex_engine_version(void);
+
+/* ABI generation of the loaded library. Compare it with the
+ * CORTEX_FFI_ABI_VERSION this header defines before calling anything else and
+ * refuse to run when the two differ. */
+uint32_t cortex_engine_abi_version(void);
 
 #ifdef __cplusplus
 }

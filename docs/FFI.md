@@ -48,6 +48,7 @@ typedef struct cortex_engine cortex_engine_t;   /* opaque */
 | `const char *cortex_engine_error_code(const cortex_engine_t *engine)` | Machine-readable code of the last eval; `""` on success. |
 | `const char *cortex_engine_error_message(const cortex_engine_t *engine)` | Human-readable message of the last eval; `""` on success. |
 | `const char *cortex_engine_version(void)` | Library version, a static string. |
+| `uint32_t cortex_engine_abi_version(void)` | ABI generation of the loaded library; compare it with `CORTEX_FFI_ABI_VERSION`. |
 
 Output is the text the snippet wrote (`show` and friends) plus the value of a
 trailing expression, newline-terminated, matching the CLI REPL:
@@ -108,8 +109,20 @@ installs its own hook.
 `cortex_engine_version()` reports the crate version. Adding functions, error
 codes or header macros is backwards compatible and keeps the ABI version; renaming
 functions, changing signatures, changing pointer ownership or changing struct
-layout requires a bump. Hosts should compare the ABI version they compiled
-against with the one they load.
+layout requires a bump.
+
+`cortex_engine_abi_version()` is the runtime half of that contract: it returns
+the generation of the library the host actually loaded. A host compares it with
+the `CORTEX_FFI_ABI_VERSION` it compiled against and refuses to call the rest of
+the ABI when the two differ, so a mismatch fails with a clear message instead of
+a crash or a wrong result:
+
+```c
+if (cortex_engine_abi_version() != CORTEX_FFI_ABI_VERSION) {
+    fputs("cortex_ffi: ABI version mismatch\n", stderr);
+    return 1;
+}
+```
 
 ## C example
 
@@ -181,6 +194,8 @@ with CortexEngine() as engine:          # close() runs on exit
   and never come from the C library.
 - `cortex_ffi.version()` returns the loaded library's version, and
   `cortex_ffi.__version__` the Python package version.
+- `cortex_ffi.abi_version()` returns the ABI generation of the loaded library
+  (`1`); compare it with the generation the client expects before calling in.
 
 Install it like any pure-Python package, or just add `python/` to `PYTHONPATH`:
 
