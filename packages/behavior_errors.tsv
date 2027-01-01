@@ -556,3 +556,13 @@ reagent	reagent_ideal_gas(1, 22.4, 0)	reagent_ideal_gas: temperature must be pos
 robot_kinematics	robot_kinematics_wheel_turns(0, 0)	robot_kinematics_wheel_turns: radius must be positive
 robot_kinematics	robot_kinematics_ticks_to_distance(0, 0, 0)	robot_kinematics_ticks_to_distance: per_rev must be positive
 robot_kinematics	robot_kinematics_distance_to_ticks(0, 0, 0)	robot_kinematics_distance_to_ticks: radius must be positive
+prism	prism_parse("")	prism_parse: expected 3 or 6 hex digits
+prism	prism_parse("#12")	prism_parse: expected 3 or 6 hex digits
+prism	prism_parse("#1234567")	prism_parse: expected 3 or 6 hex digits
+prism	prism_parse("zzz")	prism_parse: invalid hex digit
+prism	prism_parse("#12345g")	prism_parse: invalid hex digit
+prism	prism_hsl("")	prism_parse: expected 3 or 6 hex digits
+kairos	kairos_parse_interval("")	kairos_parse_interval: interval text must not be empty
+kairos	kairos_parse_interval("   ")	kairos_parse_interval: interval text must not be empty
+cadenza	cadenza_scale("C4", "nope")	cadenza_scale: unknown mode
+cadenza	cadenza_chord("C4", "nope")	cadenza_chord: unknown quality

@@ -37,6 +37,9 @@ func kairos_tick scheduler now {
 
 func kairos_parse_interval text {
   set value to trim(lower(text))
+  if value == "" {
+    throw "kairos_parse_interval: interval text must not be empty"
+  }
   set unit to char_at(value, len(value) - 1)
   set number to int(slice(value, 0, len(value) - 1))
   if unit == "s" { return number }

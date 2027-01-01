@@ -18,10 +18,18 @@ func prism_parse hex {
   if starts_with(text, "#") {
     set text to slice(text, 1, len(text))
   }
+  if len(text) != 3 and len(text) != 6 {
+    throw "prism_parse: expected 3 or 6 hex digits, got \"" + text + "\""
+  }
+  set table to "0123456789abcdef"
+  for each digit in chars(text) {
+    if index_of(table, digit) < 0 {
+      throw "prism_parse: invalid hex digit \"" + digit + "\""
+    }
+  }
   if len(text) == 3 {
     set text to char_at(text, 0) + char_at(text, 0) + char_at(text, 1) + char_at(text, 1) + char_at(text, 2) + char_at(text, 2)
   }
-  set table to "0123456789abcdef"
   set red to index_of(table, char_at(text, 0)) * 16 + index_of(table, char_at(text, 1))
   set green to index_of(table, char_at(text, 2)) * 16 + index_of(table, char_at(text, 3))
   set blue to index_of(table, char_at(text, 4)) * 16 + index_of(table, char_at(text, 5))
