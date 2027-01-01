@@ -42,11 +42,12 @@ typedef struct cortex_engine cortex_engine_t;   /* opaque */
 | `cortex_engine_t *cortex_engine_new(void)` | Create an engine; `NULL` if allocation fails. |
 | `void cortex_engine_free(cortex_engine_t *engine)` | Free it; `NULL` is ignored. |
 | `int32_t cortex_engine_eval(cortex_engine_t *engine, const char *name, const char *source)` | Evaluate one snippet; `name` labels diagnostics, `source` is Cortex source. |
+| `int32_t cortex_engine_call(cortex_engine_t *engine, const char *name, const cortex_value_t *const *args, size_t argc)` | Call a top-level function with primitive arguments; see [Calling a function with values](#calling-a-function-with-values). |
 | `void cortex_engine_reset(cortex_engine_t *engine)` | Drop definitions, heap values, output and error. |
-| `const uint8_t *cortex_engine_output_ptr(const cortex_engine_t *engine)` | Output of the last eval; `NULL` when empty. |
+| `const uint8_t *cortex_engine_output_ptr(const cortex_engine_t *engine)` | Output of the last eval or call; `NULL` when empty. |
 | `size_t cortex_engine_output_len(const cortex_engine_t *engine)` | Length of that output in bytes. |
-| `const char *cortex_engine_error_code(const cortex_engine_t *engine)` | Machine-readable code of the last eval; `""` on success. |
-| `const char *cortex_engine_error_message(const cortex_engine_t *engine)` | Human-readable message of the last eval; `""` on success. |
+| `const char *cortex_engine_error_code(const cortex_engine_t *engine)` | Machine-readable code of the last eval or call; `""` on success. |
+| `const char *cortex_engine_error_message(const cortex_engine_t *engine)` | Human-readable message of the last eval or call; `""` on success. |
 | `const char *cortex_engine_version(void)` | Library version, a static string. |
 | `uint32_t cortex_engine_abi_version(void)` | ABI generation of the loaded library; compare it with `CORTEX_FFI_ABI_VERSION`. |
 
@@ -59,6 +60,58 @@ trailing expression, newline-terminated, matching the CLI REPL:
 | `2 + 2` | `CORTEX_OK` | `4\n` |
 | `set total to 40` | `CORTEX_OK` | `` |
 | `show missing_value` | `CORTEX_ERROR_EVAL` | `` |
+
+## Calling a function with values
+
+`cortex_engine_call` calls a top-level function by name with primitive
+arguments, so a host never has to build Cortex source text. Define the function
+first — usually with `cortex_engine_eval` — then build one opaque value handle per
+argument and pass an array of them:
+
+```c
+typedef struct cortex_value cortex_value_t;   /* opaque */
+```
+
+| Function | Purpose |
+| --- | --- |
+| `cortex_value_t *cortex_value_new_null(void)` | A `null` argument. |
+| `cortex_value_t *cortex_value_new_bool(int32_t value)` | A boolean; `0` is `false`, anything else is `true`. |
+| `cortex_value_t *cortex_value_new_int(int64_t value)` | A 64-bit integer. |
+| `cortex_value_t *cortex_value_new_float(double value)` | A double-precision float. |
+| `cortex_value_t *cortex_value_new_string(const char *text)` | A string, copied into the handle. |
+| `void cortex_value_free(cortex_value_t *value)` | Free one handle; `NULL` is ignored. |
+| `int32_t cortex_engine_call(cortex_engine_t *engine, const char *name, const cortex_value_t *const *args, size_t argc)` | Call `name` with `argc` arguments. |
+
+Every constructor returns `NULL` when it cannot build the value: allocation
+failed, the text pointer was `NULL`, or the text was not valid UTF-8.
+
+The call contract matches `eval`:
+
+| Call | Status | Output |
+| --- | --- | --- |
+| `add(2, 3)` after `func add(a, b) { return a + b }` | `CORTEX_OK` | `5\n` |
+| `echo("hi")` after `func echo(text) { return text }` | `CORTEX_OK` | `hi\n` |
+| `missing_function(1)` | `CORTEX_ERROR_EVAL` (`CTX003`) | `` |
+| `add(2)` | `CORTEX_ERROR_EVAL` (`CTX302`) | `` |
+| `add` with a `NULL` element in `args` | `CORTEX_ERROR_INVALID_ARGUMENT` | `` |
+
+Limits and validation:
+
+- `argc` is capped at `CORTEX_MAX_CALL_ARGS` (64). A larger count returns
+  `CORTEX_ERROR_INVALID_ARGUMENT` before the array is read, so a wrong `argc`
+  can never walk off the end of the host's array.
+- With `argc > 0`, `args` must be non-null and every element must be a live
+  value handle; a null array or a null element returns
+  `CORTEX_ERROR_INVALID_ARGUMENT` and names the offending index.
+- `name` must be NUL-terminated UTF-8. An unknown name is a normal eval failure
+  (`CTX003`), not an argument error.
+
+Ownership: the engine copies each argument into its own heap during the call and
+never takes ownership of a handle. Free every handle with `cortex_value_free`
+after the call returns; a handle can be reused for several calls, and freeing it
+twice is a host bug. The output, error-code and error-message pointers follow the
+same lifetime rules as `eval`: valid until the next eval, call, reset or free on
+that engine.
 
 ## Error contract
 
@@ -91,15 +144,18 @@ installs its own hook.
 ## Ownership, lifetimes and threading
 
 - Every pointer the ABI returns is owned by the library or by the engine. Copy
-  it; never `free()` it.
+  it; never `free()` it. Value handles from the `cortex_value_new_*` functions
+  are the exception: the host owns those and frees each one with
+  `cortex_value_free`.
 - Output, error-code and error-message pointers stay valid until the next eval,
-  reset or free on that engine. The version pointer is static.
+  call, reset or free on that engine. The version pointer is static.
 - `cortex_engine_output_ptr` returns `NULL` when there is no output. Always read
   `cortex_engine_output_len` first.
 - An engine owns a single-threaded VM. Use one engine per thread, or serialise
   calls with a lock; different engines are independent.
 - Every entry point tolerates a `NULL` engine: accessors return `NULL`/`0`,
-  `reset` and `free` do nothing, and `eval` returns `CORTEX_ERROR_INVALID_ARGUMENT`.
+  `reset` and `free` do nothing, and `eval` and `call` return
+  `CORTEX_ERROR_INVALID_ARGUMENT`.
 - Arguments are NUL-terminated UTF-8. Text containing an interior NUL cannot be
   passed through the C ABI.
 
@@ -154,6 +210,54 @@ cc example.c -I crates/cortex-ffi/include -L target/debug -lcortex_ffi -o exampl
 LD_LIBRARY_PATH=target/debug ./example   # prints 4
 ```
 
+Calling a function with values instead of source:
+
+```c
+#include <stdio.h>
+#include <cortex_ffi.h>
+
+int main(void) {
+    cortex_engine_t *engine = cortex_engine_new();
+    if (engine == NULL) {
+        fputs("cannot create engine\n", stderr);
+        return 1;
+    }
+    if (cortex_engine_eval(engine, "<c>", "func add(a, b) {\n  return a + b\n}") != CORTEX_OK) {
+        fprintf(stderr, "%s: %s\n", cortex_engine_error_code(engine),
+                cortex_engine_error_message(engine));
+        cortex_engine_free(engine);
+        return 1;
+    }
+
+    cortex_value_t *two = cortex_value_new_int(2);
+    cortex_value_t *three = cortex_value_new_int(3);
+    if (two == NULL || three == NULL) {
+        fputs("cannot allocate a value\n", stderr);
+        cortex_value_free(two);
+        cortex_value_free(three);
+        cortex_engine_free(engine);
+        return 1;
+    }
+    const cortex_value_t *args[2] = { two, three };
+    if (cortex_engine_call(engine, "add", args, 2) != CORTEX_OK) {
+        fprintf(stderr, "%s: %s\n", cortex_engine_error_code(engine),
+                cortex_engine_error_message(engine));
+    } else {
+        fwrite(cortex_engine_output_ptr(engine), 1,
+               cortex_engine_output_len(engine), stdout);   /* 5\n */
+    }
+
+    cortex_value_free(two);
+    cortex_value_free(three);
+    cortex_engine_free(engine);
+    return 0;
+}
+```
+
+The same program also runs through `cortex_engine_call` with a string:
+`cortex_value_new_string("hello")` passes the six characters, never Cortex
+source, so a host can forward user input without escaping it.
+
 For a static link use `target/debug/libcortex_ffi.a` and the platform libraries
 it needs (`-lpthread -ldl -lm` on Linux, `-lpthread` on macOS).
 
@@ -182,11 +286,28 @@ with CortexEngine() as engine:          # close() runs on exit
         print(error.code, error.error_code, error.message)   # 1 CTX003 ...
 ```
 
+```python
+from cortex_ffi import CortexEngine
+
+with CortexEngine() as engine:
+    engine.eval("func add(a, b) {\n  return a + b\n}")
+    engine.eval("func echo(text) {\n  return text\n}")
+    print(engine.call("add", 2, 3), end="")     # 5
+    print(engine.call("echo", "hi"), end="")    # hi
+```
+
 - `CortexEngine(library=None)` — context manager with `eval(source, name="<python>")`,
-  `output()`, `reset()`, `close()` and `closed`.
+  `call(name, *args)`, `output()`, `reset()`, `close()` and `closed`.
 - `eval` returns the captured output and raises `CortexError` on failure.
   `CortexError` carries `code` (the ABI status), `error_code` (the diagnostic
   token) and `message`.
+- `call(name, *args)` invokes a function the engine already defines and returns
+  its captured output, exactly like `eval`. Arguments must be `None`, `bool`,
+  `int`, `float` or `str`; any other type raises `TypeError`. Integers must fit
+  in 64 bits (`ValueError` otherwise) and strings cannot contain a NUL byte
+  (`CortexError` with `code == ERROR_INVALID_ARGUMENT`). The client builds one
+  value handle per argument and frees it before returning, so a failed call
+  leaks nothing. At most `cortex_ffi.MAX_CALL_ARGS` (64) arguments are accepted.
 - Library discovery: the `library` argument, then `CORTEX_FFI_LIBRARY`, then
   `ctypes.util.find_library("cortex_ffi")`. A missing or incompatible library
   raises `CortexError` with `code == LIBRARY_NOT_FOUND` (`-1`); a closed engine
@@ -257,7 +378,8 @@ first-class N-API addon is a later slice of #499.
 ## Testing
 
 ```bash
-cargo test -p cortex-ffi          # Rust ABI tests: success, persistence, errors, reset, free
+cargo test -p cortex-ffi          # Rust ABI tests: success, persistence, errors, reset, free, call
+cargo test -p cortex-runtime      # ReplSession::call with primitive arguments
 bash scripts/test-ffi-python.sh   # builds the cdylib and runs the ctypes tests
 ```
 
@@ -266,7 +388,7 @@ interpreter is installed, so it is safe to call from CI on a bare Rust image.
 
 ## Not in this slice
 
-Tracked by #499: `cortex_call` and value handles, host callbacks (Cortex calling
-back into the embedding language), a PyO3/maturin wheel, an N-API addon, header
-generation from a single definition, and the capability table from the v3 design
-notes (section 5.9).
+Tracked by #499: host callbacks (Cortex calling back into the embedding
+language), composite value handles (lists, dicts, class instances), a
+PyO3/maturin wheel, an N-API addon, header generation from a single definition,
+and the capability table from the v3 design notes (section 5.9).
