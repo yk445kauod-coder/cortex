@@ -292,6 +292,7 @@ scopes, variables, `setVariable`, `evaluate` and `pause`.
 - VS Code extension: [`editors/vscode`](editors/vscode)
 - LSP setup and capabilities: [`docs/LSP.md`](docs/LSP.md)
 - Debugging guide: [`docs/DEBUGGER.md`](docs/DEBUGGER.md)
+- Embedding from C and Python: [`docs/FFI.md`](docs/FFI.md)
 - TUI and REPL: [`preview/index.html`](preview/index.html)
 
 The Code-OSS branding kit in `editors/vscode-oss` is legacy; a from-scratch

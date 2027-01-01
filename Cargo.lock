@@ -841,6 +841,9 @@ dependencies = [
 [[package]]
 name = "cortex-ffi"
 version = "4.2.7"
+dependencies = [
+ "cortex-runtime",
+]
 
 [[package]]
 name = "cortex-gpu"
