@@ -200,6 +200,19 @@ call what you need from one module.
 Bytecode is never part of the `cortex_value_t` argument API: value handles carry
 only null, bool, int, float and string.
 
+One tiny module is committed so both suites cover the success path without
+compiling anything at test time: `python/tests/fixtures/hello.cortexc` is
+`show 2 + 2` (147 bytes) and must print `4\n`. The Python suite runs it through
+`CortexEngine.eval_bytecode` and checks that it replaced the engine's earlier
+definitions; `crates/cortex-ffi/tests/abi.rs` loads the same file, so a
+container-version bump fails loudly instead of silently rot. Regenerate it when
+the format changes:
+
+```bash
+printf 'show 2 + 2\n' > /tmp/hello.cx
+cortex build /tmp/hello.cx --emit bytecode --output python/tests/fixtures/hello.cortexc
+```
+
 ## Error contract
 
 | Status | Value | Meaning |
@@ -484,6 +497,9 @@ bash scripts/test-ffi-python.sh   # builds the cdylib and runs the ctypes tests
 
 `scripts/test-ffi-python.sh` exits `0` with an explanation when no Python
 interpreter is installed, so it is safe to call from CI on a bare Rust image.
+The Python suite reads the committed `python/tests/fixtures/hello.cortexc`, and
+`the_committed_bytecode_fixture_still_runs` loads the same file from Rust, so the
+fixture is checked even on a Rust-only runner.
 
 ## Not in this slice
 
@@ -491,6 +507,4 @@ Tracked by #499: host callbacks (Cortex calling back into the embedding
 language), composite value handles (lists, dicts, class instances), a
 self-contained wheel (PyO3/maturin), a Node N-API addon, header generation from a
 single definition, and the capability table from the v3 design notes
-(section 5.9). Bytecode execution is in this slice; a valid-module fixture in the
-Python tests is not, because the container is versioned and the happy path is
-covered end to end by the Rust ABI tests.
+(section 5.9).

@@ -274,6 +274,22 @@ fn bytecode_rejects_broken_buffers_and_keeps_the_engine_usable() {
 }
 
 #[test]
+fn the_committed_bytecode_fixture_still_runs() {
+    // Shared with the Python suite; regenerate it when the container version
+    // changes (see docs/FFI.md).
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../python/tests/fixtures/hello.cortexc");
+    let bytes = std::fs::read(&path).expect("the committed bytecode fixture is readable");
+    assert!(bytes.len() < 1024, "keep the fixture tiny");
+
+    let engine = cortex_engine_new();
+    assert_eq!(eval_bytecode(engine, &bytes), CORTEX_OK);
+    assert_eq!(output(engine), "4\n");
+    assert_eq!(error_code(engine), "");
+    unsafe { cortex_engine_free(engine) };
+}
+
+#[test]
 fn free_does_not_crash() {
     for _ in 0..4 {
         let engine = cortex_engine_new();

@@ -22,6 +22,7 @@ from cortex_ffi import (
 )
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+FIXTURES = REPO_ROOT / "python" / "tests" / "fixtures"
 
 
 def library_available():
@@ -137,6 +138,20 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(CortexError) as caught:
             engine.call("add", 1, 2)
         self.assertEqual(caught.exception.code, cortex_ffi.ENGINE_UNAVAILABLE)
+
+    def test_eval_bytecode_runs_a_compiled_module(self):
+        # hello.cortexc is `show 2 + 2`, serialized by cortex_bytecode::serialize.
+        data = (FIXTURES / "hello.cortexc").read_bytes()
+        self.assertLess(len(data), 1024, "keep the fixture tiny")
+        with CortexEngine() as engine:
+            engine.eval("set stale to 1")
+            self.assertEqual(engine.eval_bytecode(data), "4\n")
+            # The module replaced the definitions from the earlier eval.
+            with self.assertRaises(CortexError) as caught:
+                engine.eval("show stale")
+            self.assertEqual(caught.exception.code, ERROR_EVAL)
+            # A bytearray payload takes the same path.
+            self.assertEqual(engine.eval_bytecode(bytearray(data)), "4\n")
 
     def test_eval_bytecode_rejects_malformed_payloads(self):
         with CortexEngine() as engine:
