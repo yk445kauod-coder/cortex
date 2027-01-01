@@ -32,3 +32,6 @@ scraper = "0.24"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies.crossterm]
 workspace = true
+
+[dev-dependencies]
+cortex-bytecode = { path = "../cortex-bytecode", version = "4.1.0" }

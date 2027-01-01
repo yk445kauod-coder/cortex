@@ -541,29 +541,39 @@ pub fn slug(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
     text_result(vm, slug.trim_matches('-').to_string(), "slug")
 }
 
-pub fn char_code_at(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
-    let text = text_arg(vm, args, 0, "char_code_at")?;
-    let index = int_arg(vm, args, 1, "char_code_at")?;
+/// Builds the `{index, length}` payload for an out-of-range index. Callers run
+/// this only on the error path so a successful lookup stays allocation free.
+fn index_error(vm: &mut Vm, name: &str, index: i64, text: &str) -> RuntimeError {
     let length = text.chars().count();
     let data = vm.dict_value(&[
         ("index", Value::Int(index)),
         ("length", Value::Int(length as i64)),
     ]);
     if index < 0 {
-        return Err(vm.runtime_error_with_data(
+        vm.runtime_error_with_data(
             "CTX304",
-            format!("char_code_at index out of range: {index}"),
-            format!("فهرس char_code_at خارج النطاق: {index}"),
+            format!("{name} index out of range: {index}"),
+            format!("فهرس {name} خارج النطاق: {index}"),
             data,
-        ));
+        )
+    } else {
+        vm.runtime_error_with_data(
+            "CTX304",
+            format!("{name} index out of range: {index} (length {length})"),
+            format!("فهرس {name} خارج النطاق: {index} (الطول {length})"),
+            data,
+        )
+    }
+}
+
+pub fn char_code_at(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
+    let text = text_arg(vm, args, 0, "char_code_at")?;
+    let index = int_arg(vm, args, 1, "char_code_at")?;
+    if index < 0 {
+        return Err(index_error(vm, "char_code_at", index, &text));
     }
     let Some(ch) = text.chars().nth(index as usize) else {
-        return Err(vm.runtime_error_with_data(
-            "CTX304",
-            format!("char_code_at index out of range: {index} (length {length})"),
-            format!("فهرس char_code_at خارج النطاق: {index} (الطول {length})"),
-            data,
-        ));
+        return Err(index_error(vm, "char_code_at", index, &text));
     };
     Ok(Value::Int(ch as i64))
 }
@@ -576,34 +586,70 @@ pub fn code_point_count(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeErr
 pub fn char_at(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
     let text = text_arg(vm, args, 0, "char_at")?;
     let index = int_arg(vm, args, 1, "char_at")?;
-    let length = text.chars().count();
-    let data = vm.dict_value(&[
-        ("index", Value::Int(index)),
-        ("length", Value::Int(length as i64)),
-    ]);
     if index < 0 {
-        return Err(vm.runtime_error_with_data(
-            "CTX304",
-            format!("char_at index out of range: {index}"),
-            format!("فهرس char_at خارج النطاق: {index}"),
-            data,
-        ));
+        return Err(index_error(vm, "char_at", index, &text));
     }
     match text.chars().nth(index as usize) {
         Some(ch) => Ok(vm.alloc_string(ch.to_string())),
-        None => Err(vm.runtime_error_with_data(
-            "CTX304",
-            format!("char_at index out of range: {index} (length {length})"),
-            format!("فهرس char_at خارج النطاق: {index} (الطول {length})"),
-            data,
-        )),
+        None => Err(index_error(vm, "char_at", index, &text)),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::display_width_str;
+    use super::{char_at, char_code_at, display_width_str};
+    use cortex_bytecode::Module;
+    use cortex_vm::{Host, Value, Vm};
     use unicode_segmentation::UnicodeSegmentation;
+
+    struct SilentHost;
+
+    impl Host for SilentHost {
+        fn write(&mut self, _text: &str) {}
+
+        fn read_line(&mut self, _prompt: &str) -> Option<String> {
+            None
+        }
+    }
+
+    fn test_vm() -> Vm {
+        let module = Module {
+            name: "char_access".into(),
+            globals: Vec::new(),
+            functions: Vec::new(),
+            main: 0,
+        };
+        Vm::new(module, Box::new(SilentHost))
+    }
+
+    #[test]
+    fn successful_char_access_builds_no_error_payload() {
+        let mut vm = test_vm();
+        let text = vm.alloc_string("hello".to_string());
+
+        let before = vm.heap_bytes();
+        assert_eq!(
+            char_code_at(&mut vm, &[text, Value::Int(1)]).unwrap(),
+            Value::Int('e' as i64)
+        );
+        assert_eq!(
+            vm.heap_bytes(),
+            before,
+            "char_code_at must not allocate an error payload on success"
+        );
+
+        let before = vm.heap_bytes();
+        let value = char_at(&mut vm, &[text, Value::Int(1)]).unwrap();
+        assert_eq!(vm.value_to_string(value), "e");
+        let growth = vm.heap_bytes() - before;
+        let control = vm.heap_bytes();
+        vm.alloc_string("e".to_string());
+        assert_eq!(
+            growth,
+            vm.heap_bytes() - control,
+            "char_at must allocate only its one-character result"
+        );
+    }
 
     #[test]
     fn display_width_handles_wide_and_combining_text() {
