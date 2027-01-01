@@ -535,3 +535,11 @@ vector	vector_load("{\"items\":[{\"embedding\":[1]}]}", 2)	embedding dimension d
 design	design_grid(0, 2, 2)	columns and width must be positive
 auth	auth_b64url_decode("!!!")	invalid base64url input
 testing	testing_property(-1, "x")	cases must be a non-negative integer
+ai_knn	ai_knn_euclidean([1, 2], [1])	vectors must have the same length
+ai_knn	ai_knn_vote([])	labels must not be empty
+ai_knn	ai_knn_nearest([], [], [1])	training data must not be empty
+ai_knn	ai_knn_classify([[0, 0]], ["a"], [1, 1], 0)	k must be a positive integer
+ai_knn	ai_knn_accuracy([[0, 0]], ["a"], [[0, 0]], [], 1)	test_x and test_y must have the same length
+ai_metrics	ai_metrics_accuracy([], [])	predicted and actual must not be empty
+ai_metrics	ai_metrics_mse([1], [1, 2])	predicted and actual must have the same length
+ai_metrics	ai_metrics_f1([], [], 1)	predicted and actual must not be empty

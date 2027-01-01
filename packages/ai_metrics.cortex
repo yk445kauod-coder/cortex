@@ -4,7 +4,19 @@
 # performance: not benchmarked; treat as not a hot path until measured
 # Classification and regression metrics.
 
+func ai_metrics_check ok message {
+  if not ok {
+    throw message
+  }
+}
+
+func ai_metrics_check_pair name predicted actual {
+  ai_metrics_check(len(predicted) > 0, name + ": predicted and actual must not be empty")
+  ai_metrics_check(len(predicted) == len(actual), name + ": predicted and actual must have the same length")
+}
+
 func ai_metrics_accuracy predicted actual {
+  ai_metrics_check_pair("ai_metrics_accuracy", predicted, actual)
   set correct to 0
   for i from 0 to len(actual) - 1 {
     if predicted[i] == actual[i] {
@@ -15,6 +27,7 @@ func ai_metrics_accuracy predicted actual {
 }
 
 func ai_metrics_confusion predicted actual positive {
+  ai_metrics_check_pair("ai_metrics_confusion", predicted, actual)
   set tp to 0
   set fp to 0
   set tn to 0
@@ -36,6 +49,7 @@ func ai_metrics_confusion predicted actual positive {
 }
 
 func ai_metrics_precision predicted actual positive {
+  ai_metrics_check_pair("ai_metrics_precision", predicted, actual)
   set tp to 0
   set fp to 0
   for i from 0 to len(actual) - 1 {
@@ -54,6 +68,7 @@ func ai_metrics_precision predicted actual positive {
 }
 
 func ai_metrics_recall predicted actual positive {
+  ai_metrics_check_pair("ai_metrics_recall", predicted, actual)
   set tp to 0
   set fneg to 0
   for i from 0 to len(actual) - 1 {
@@ -72,6 +87,7 @@ func ai_metrics_recall predicted actual positive {
 }
 
 func ai_metrics_f1 predicted actual positive {
+  ai_metrics_check_pair("ai_metrics_f1", predicted, actual)
   set p to ai_metrics_precision(predicted, actual, positive)
   set r to ai_metrics_recall(predicted, actual, positive)
   if p + r == 0 {
@@ -81,6 +97,7 @@ func ai_metrics_f1 predicted actual positive {
 }
 
 func ai_metrics_mse predicted actual {
+  ai_metrics_check_pair("ai_metrics_mse", predicted, actual)
   set total to 0
   for i from 0 to len(actual) - 1 {
     set err to predicted[i] - actual[i]
@@ -90,6 +107,7 @@ func ai_metrics_mse predicted actual {
 }
 
 func ai_metrics_mae predicted actual {
+  ai_metrics_check_pair("ai_metrics_mae", predicted, actual)
   set total to 0
   for i from 0 to len(actual) - 1 {
     set total to total + abs(predicted[i] - actual[i])
@@ -98,10 +116,12 @@ func ai_metrics_mae predicted actual {
 }
 
 func ai_metrics_rmse predicted actual {
+  ai_metrics_check_pair("ai_metrics_rmse", predicted, actual)
   return sqrt(ai_metrics_mse(predicted, actual))
 }
 
 func ai_metrics_r2 predicted actual {
+  ai_metrics_check_pair("ai_metrics_r2", predicted, actual)
   set mean_a to sum_list(actual) / len(actual)
   set ss_res to 0
   set ss_tot to 0

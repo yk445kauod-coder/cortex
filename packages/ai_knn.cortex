@@ -4,7 +4,14 @@
 # performance: not benchmarked; treat as not a hot path until measured
 # k-nearest-neighbours classification with majority vote.
 
+func ai_knn_check ok message {
+  if not ok {
+    throw message
+  }
+}
+
 func ai_knn_euclidean a b {
+  ai_knn_check(len(a) == len(b), "ai_knn_euclidean: vectors must have the same length")
   set total to 0
   for i from 0 to len(a) - 1 {
     set total to total + (a[i] - b[i]) * (a[i] - b[i])
@@ -13,6 +20,7 @@ func ai_knn_euclidean a b {
 }
 
 func ai_knn_manhattan a b {
+  ai_knn_check(len(a) == len(b), "ai_knn_manhattan: vectors must have the same length")
   set total to 0
   for i from 0 to len(a) - 1 {
     set total to total + abs(a[i] - b[i])
@@ -21,6 +29,9 @@ func ai_knn_manhattan a b {
 }
 
 func ai_knn_nearest train_x train_y query {
+  ai_knn_check(len(train_x) > 0, "ai_knn_nearest: training data must not be empty")
+  ai_knn_check(len(train_x) == len(train_y), "ai_knn_nearest: train_x and train_y must have the same length")
+  ai_knn_check(len(query) > 0, "ai_knn_nearest: query must not be empty")
   set best to 0
   set best_dist to ai_knn_euclidean(train_x[0], query)
   for i from 1 to len(train_x) - 1 {
@@ -34,6 +45,7 @@ func ai_knn_nearest train_x train_y query {
 }
 
 func ai_knn_vote labels {
+  ai_knn_check(len(labels) > 0, "ai_knn_vote: labels must not be empty")
   set counts to {}
   for each label in labels {
     set counts[label] to get(counts, label, 0) + 1
@@ -50,6 +62,10 @@ func ai_knn_vote labels {
 }
 
 func ai_knn_classify train_x train_y query k {
+  ai_knn_check(len(train_x) > 0, "ai_knn_classify: training data must not be empty")
+  ai_knn_check(len(train_x) == len(train_y), "ai_knn_classify: train_x and train_y must have the same length")
+  ai_knn_check(len(query) > 0, "ai_knn_classify: query must not be empty")
+  ai_knn_check(k > 0, "ai_knn_classify: k must be a positive integer")
   set n to len(train_x)
   if k > n {
     set k to n
@@ -77,6 +93,11 @@ func ai_knn_classify train_x train_y query k {
 }
 
 func ai_knn_accuracy train_x train_y test_x test_y k {
+  ai_knn_check(len(train_x) > 0, "ai_knn_accuracy: training data must not be empty")
+  ai_knn_check(len(train_x) == len(train_y), "ai_knn_accuracy: train_x and train_y must have the same length")
+  ai_knn_check(len(test_x) > 0, "ai_knn_accuracy: test data must not be empty")
+  ai_knn_check(len(test_x) == len(test_y), "ai_knn_accuracy: test_x and test_y must have the same length")
+  ai_knn_check(k > 0, "ai_knn_accuracy: k must be a positive integer")
   set correct to 0
   for i from 0 to len(test_x) - 1 {
     set pred to ai_knn_classify(train_x, train_y, test_x[i], k)
