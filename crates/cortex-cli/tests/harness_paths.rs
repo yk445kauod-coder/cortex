@@ -96,8 +96,11 @@ set root to "."
 make_dir_all(root + "/sub/deep")
 write_file(root + "/sub/deep/one.txt", "x")
 write_file(root + "/sub/two.txt", "y")
+make_dir_all(root + "/sub/dir with space/naïve")
+write_file(root + "/sub/dir with space/naïve/three.txt", "z")
 show len(harness_walk(root, "sub", {}))
-show len(harness_walk(root, "", {}))
+show len(harness_walk(root, "sub/dir with space", {}))
+show has_key(harness_walk(root, "", {}), "sub/dir with space/naïve/three.txt")
 show harness_subagent_dir(root, "agent-1")
 "#,
     );
@@ -107,10 +110,34 @@ show harness_subagent_dir(root, "agent-1")
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.starts_with("2\n"), "stdout: {stdout}");
+    assert!(stdout.starts_with("3\n1\ntrue\n"), "stdout: {stdout}");
     assert!(
         stdout.contains(".cortex/harness/subagents/agent-1"),
         "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn harness_package_exports_no_unchecked_walk_helper() {
+    let (_dir, project) = project();
+    let output = run(
+        &project,
+        "use harness\nshow harness_walk_into(\".\", \"../\", {})\n",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "harness_walk_into must not be callable: stdout {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        stderr.contains("harness_walk_into"),
+        "expected the unresolved helper to be named, got: {stderr}"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "the unchecked walk produced a manifest: {}",
+        String::from_utf8_lossy(&output.stdout)
     );
 }
 

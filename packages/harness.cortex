@@ -143,10 +143,6 @@ func harness_approval_allowed policy action {
 
 func harness_walk root rel out {
   harness_safe_rel(rel)
-  return harness_walk_into(root, rel, out)
-}
-
-func harness_walk_into root rel out {
   set dir to root
   if rel != "" {
     set dir to root + "/" + rel
@@ -161,7 +157,7 @@ func harness_walk_into root rel out {
     }
     set info to stat(root + "/" + child)
     if info["kind"] == "dir" {
-      set out to harness_walk_into(root, child, out)
+      set out to harness_walk(root, child, out)
     } else {
       if info["kind"] == "file" {
         set out[child] to sha256_bytes(read_bytes(root + "/" + child))

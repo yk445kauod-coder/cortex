@@ -670,7 +670,6 @@ Functions:
 - `harness_approval(policy action)`
 - `harness_approval_allowed(policy action)`
 - `harness_walk(root rel out)`
-- `harness_walk_into(root rel out)`
 - `harness_snapshot(root label)`
 - `harness_snapshot_load(root label)`
 - `harness_diff(before after)`
