@@ -21,6 +21,12 @@ instead of source text:
     with CortexEngine() as engine:
         engine.eval("func add(a, b) {\n  return a + b\n}")
         print(engine.call("add", 2, 3), end="")  # 5
+
+``eval_bytecode`` runs a module serialized by the Cortex bytecode writer instead
+of source text, replacing the engine's definitions with that module:
+
+    with CortexEngine() as engine:
+        print(engine.eval_bytecode(compiled_module_bytes), end="")
 """
 
 from __future__ import annotations
@@ -37,6 +43,7 @@ __all__ = [
     "ERROR_INVALID_ARGUMENT",
     "ERROR_PANIC",
     "LIBRARY_NOT_FOUND",
+    "MAX_BYTECODE_BYTES",
     "MAX_CALL_ARGS",
     "OK",
     "abi_version",
@@ -58,6 +65,10 @@ ENGINE_UNAVAILABLE = -2
 
 # Largest argument count cortex_engine_call accepts (CORTEX_MAX_CALL_ARGS).
 MAX_CALL_ARGS = 64
+
+# Largest bytecode buffer cortex_engine_eval_bytecode accepts
+# (CORTEX_MAX_BYTECODE_BYTES): 64 MiB.
+MAX_BYTECODE_BYTES = 64 * 1024 * 1024
 
 _INT_MIN = -(2**63)
 _INT_MAX = 2**63 - 1
@@ -97,6 +108,12 @@ def _configure(library):
         ctypes.c_void_p,
         ctypes.c_char_p,
         ctypes.c_char_p,
+    ]
+    library.cortex_engine_eval_bytecode.restype = ctypes.c_int32
+    library.cortex_engine_eval_bytecode.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.c_size_t,
     ]
     library.cortex_engine_call.restype = ctypes.c_int32
     library.cortex_engine_call.argtypes = [
@@ -246,6 +263,39 @@ class CortexEngine:
                     error_code="CORTEX_FFI_INVALID_ARGUMENT",
                 )
         status = self._library.cortex_engine_eval(engine, name_bytes, source_bytes)
+        if status != OK:
+            raise CortexError(self._error_message(), code=status, error_code=self._error_code())
+        return self.output()
+
+    def eval_bytecode(self, data):
+        """Runs precompiled bytecode and returns its captured output.
+
+        ``data`` is a module serialized by the Cortex bytecode writer, as
+        ``bytes`` or ``bytearray``; any other type raises :class:`TypeError`.
+        The module replaces the engine's whole definition set: a fresh VM is
+        built for it, so definitions and heap values from earlier ``eval`` calls
+        are gone. Output and errors behave exactly like :meth:`eval`, so
+        malformed, truncated or unverifiable bytes raise :class:`CortexError`
+        with ``code == ERROR_EVAL`` and a ``CTX204`` diagnostic. Empty payloads
+        are rejected the same way rather than being passed to the engine.
+        """
+        engine = self._require_engine()
+        if isinstance(data, bytearray):
+            data = bytes(data)
+        if not isinstance(data, bytes):
+            raise TypeError(
+                "eval_bytecode expects bytes or bytearray, not {}".format(
+                    type(data).__name__
+                )
+            )
+        if len(data) > MAX_BYTECODE_BYTES:
+            raise _invalid_argument(
+                "at most {} bytecode bytes are supported, got {}".format(
+                    MAX_BYTECODE_BYTES, len(data)
+                )
+            )
+        buffer = (ctypes.c_uint8 * len(data)).from_buffer_copy(data) if data else None
+        status = self._library.cortex_engine_eval_bytecode(engine, buffer, len(data))
         if status != OK:
             raise CortexError(self._error_message(), code=status, error_code=self._error_code())
         return self.output()

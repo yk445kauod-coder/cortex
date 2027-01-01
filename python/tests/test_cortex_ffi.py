@@ -10,6 +10,7 @@ import os
 import pathlib
 import re
 import unittest
+from unittest import mock
 
 import cortex_ffi
 from cortex_ffi import (
@@ -21,6 +22,7 @@ from cortex_ffi import (
 )
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+FIXTURES = REPO_ROOT / "python" / "tests" / "fixtures"
 
 
 def library_available():
@@ -135,6 +137,64 @@ class EngineTests(unittest.TestCase):
         engine.close()
         with self.assertRaises(CortexError) as caught:
             engine.call("add", 1, 2)
+        self.assertEqual(caught.exception.code, cortex_ffi.ENGINE_UNAVAILABLE)
+
+    def test_eval_bytecode_runs_a_compiled_module(self):
+        # hello.cortexc is `show 2 + 2`, serialized by cortex_bytecode::serialize.
+        data = (FIXTURES / "hello.cortexc").read_bytes()
+        self.assertLess(len(data), 1024, "keep the fixture tiny")
+        with CortexEngine() as engine:
+            engine.eval("set stale to 1")
+            self.assertEqual(engine.eval_bytecode(data), "4\n")
+            # The module replaced the definitions from the earlier eval.
+            with self.assertRaises(CortexError) as caught:
+                engine.eval("show stale")
+            self.assertEqual(caught.exception.code, ERROR_EVAL)
+            # A bytearray payload takes the same path.
+            self.assertEqual(engine.eval_bytecode(bytearray(data)), "4\n")
+
+    def test_eval_bytecode_rejects_malformed_payloads(self):
+        with CortexEngine() as engine:
+            with self.assertRaises(CortexError) as caught:
+                engine.eval_bytecode(b"not bytecode at all")
+            error = caught.exception
+            self.assertEqual(error.code, ERROR_EVAL)
+            self.assertEqual(error.error_code, "CTX204")
+            self.assertIn("CTX204", error.message)
+            # The engine survives a rejected module.
+            self.assertEqual(engine.eval("show 1 + 1"), "2\n")
+
+    def test_eval_bytecode_rejects_empty_payloads(self):
+        with CortexEngine() as engine:
+            for empty in (b"", bytearray()):
+                with self.assertRaises(CortexError) as caught:
+                    engine.eval_bytecode(empty)
+                self.assertEqual(caught.exception.code, ERROR_EVAL)
+                self.assertEqual(caught.exception.error_code, "CTX204")
+            self.assertEqual(engine.eval("show 2 + 2"), "4\n")
+
+    def test_eval_bytecode_rejects_unsupported_types(self):
+        with CortexEngine() as engine:
+            for bad in ("show 1", [0, 1], None, 7, memoryview(b"x")):
+                with self.assertRaises(TypeError):
+                    engine.eval_bytecode(bad)
+            self.assertEqual(engine.eval("show 3"), "3\n")
+
+    def test_eval_bytecode_rejects_oversized_payloads(self):
+        with CortexEngine() as engine:
+            with mock.patch.object(cortex_ffi, "MAX_BYTECODE_BYTES", 8):
+                with self.assertRaises(CortexError) as caught:
+                    engine.eval_bytecode(b"\0" * 9)
+            self.assertEqual(caught.exception.code, ERROR_INVALID_ARGUMENT)
+            self.assertEqual(
+                caught.exception.error_code, "CORTEX_FFI_INVALID_ARGUMENT"
+            )
+
+    def test_eval_bytecode_requires_an_open_engine(self):
+        engine = CortexEngine()
+        engine.close()
+        with self.assertRaises(CortexError) as caught:
+            engine.eval_bytecode(b"\0")
         self.assertEqual(caught.exception.code, cortex_ffi.ENGINE_UNAVAILABLE)
 
     def test_library_version_matches_package(self):

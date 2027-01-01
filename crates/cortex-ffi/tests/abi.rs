@@ -5,12 +5,13 @@ use std::ffi::{CStr, CString};
 use std::ptr;
 
 use cortex_ffi::{
-    CORTEX_ERROR_EVAL, CORTEX_ERROR_INVALID_ARGUMENT, CORTEX_FFI_ABI_VERSION, CORTEX_MAX_CALL_ARGS,
-    CORTEX_OK, CortexEngine, CortexValue, cortex_engine_abi_version, cortex_engine_call,
-    cortex_engine_error_code, cortex_engine_error_message, cortex_engine_eval, cortex_engine_free,
-    cortex_engine_new, cortex_engine_output_len, cortex_engine_output_ptr, cortex_engine_reset,
-    cortex_engine_version, cortex_value_free, cortex_value_new_bool, cortex_value_new_float,
-    cortex_value_new_int, cortex_value_new_null, cortex_value_new_string,
+    CORTEX_ERROR_EVAL, CORTEX_ERROR_INVALID_ARGUMENT, CORTEX_FFI_ABI_VERSION,
+    CORTEX_MAX_BYTECODE_BYTES, CORTEX_MAX_CALL_ARGS, CORTEX_OK, CortexEngine, CortexValue,
+    cortex_engine_abi_version, cortex_engine_call, cortex_engine_error_code,
+    cortex_engine_error_message, cortex_engine_eval, cortex_engine_eval_bytecode,
+    cortex_engine_free, cortex_engine_new, cortex_engine_output_len, cortex_engine_output_ptr,
+    cortex_engine_reset, cortex_engine_version, cortex_value_free, cortex_value_new_bool,
+    cortex_value_new_float, cortex_value_new_int, cortex_value_new_null, cortex_value_new_string,
 };
 
 fn c(value: &str) -> CString {
@@ -26,6 +27,15 @@ fn eval(engine: *mut CortexEngine, source: &str) -> i32 {
 fn call(engine: *mut CortexEngine, name: &str, args: &[*const CortexValue]) -> i32 {
     let name = c(name);
     unsafe { cortex_engine_call(engine, name.as_ptr(), args.as_ptr(), args.len()) }
+}
+
+fn bytecode(source: &str) -> Vec<u8> {
+    let module = cortex_runtime::compile_source(source, "<abi>").expect("test source compiles");
+    cortex_bytecode::serialize(&module)
+}
+
+fn eval_bytecode(engine: *mut CortexEngine, bytes: &[u8]) -> i32 {
+    unsafe { cortex_engine_eval_bytecode(engine, bytes.as_ptr(), bytes.len()) }
 }
 
 /// Owns value handles so a test never leaks one, however it exits.
@@ -190,6 +200,92 @@ fn reset_clears_definitions() {
     assert_eq!(eval(engine, "set kept to 1"), CORTEX_OK);
     assert_eq!(eval(engine, "show kept"), CORTEX_OK);
     assert_eq!(output(engine), "1\n");
+    unsafe { cortex_engine_free(engine) };
+}
+
+#[test]
+fn bytecode_runs_compiled_modules_and_replaces_definitions() {
+    let engine = cortex_engine_new();
+    assert!(!engine.is_null(), "engine allocation failed");
+    assert_eq!(eval(engine, "set kept to 7"), CORTEX_OK);
+
+    let bytes = bytecode("func add(a, b) {\n  return a + b\n}\nshow add(20, 22)\n");
+    assert_eq!(eval_bytecode(engine, &bytes), CORTEX_OK);
+    assert_eq!(output(engine), "42\n");
+    assert_eq!(error_code(engine), "");
+
+    // The module replaced the engine's definitions instead of extending them.
+    assert_eq!(eval(engine, "show kept"), CORTEX_ERROR_EVAL);
+
+    // Its top-level functions are callable through the value ABI.
+    let mut values = Values::new();
+    values.push(cortex_value_new_int(2));
+    values.push(cortex_value_new_int(3));
+    assert_eq!(call(engine, "add", &values.handles()), CORTEX_OK);
+    assert_eq!(output(engine), "5\n");
+
+    unsafe { cortex_engine_free(engine) };
+}
+
+#[test]
+fn bytecode_rejects_broken_buffers_and_keeps_the_engine_usable() {
+    let engine = cortex_engine_new();
+    let bytes = bytecode("show 2 + 2\n");
+
+    // Truncated bytes fail the container check with a Cortex diagnostic.
+    let truncated = &bytes[..bytes.len() - 8];
+    assert_eq!(eval_bytecode(engine, truncated), CORTEX_ERROR_EVAL);
+    assert_eq!(error_code(engine), "CTX204");
+    assert!(error_message(engine).contains("CTX204"));
+
+    // A zero length reaches the deserializer without dereferencing the pointer.
+    assert_eq!(
+        unsafe { cortex_engine_eval_bytecode(engine, ptr::null(), 0) },
+        CORTEX_ERROR_EVAL
+    );
+    assert_eq!(error_code(engine), "CTX204");
+
+    // A null buffer with a length is an argument error, never a read.
+    assert_eq!(
+        unsafe { cortex_engine_eval_bytecode(engine, ptr::null(), 4) },
+        CORTEX_ERROR_INVALID_ARGUMENT
+    );
+    assert_eq!(error_code(engine), "CORTEX_FFI_INVALID_ARGUMENT");
+
+    // Oversized buffers are rejected before deserializing.
+    assert_eq!(
+        unsafe {
+            cortex_engine_eval_bytecode(engine, bytes.as_ptr(), CORTEX_MAX_BYTECODE_BYTES + 1)
+        },
+        CORTEX_ERROR_INVALID_ARGUMENT
+    );
+    assert_eq!(error_code(engine), "CORTEX_FFI_INVALID_ARGUMENT");
+
+    assert_eq!(
+        unsafe { cortex_engine_eval_bytecode(ptr::null_mut(), bytes.as_ptr(), bytes.len()) },
+        CORTEX_ERROR_INVALID_ARGUMENT
+    );
+
+    // The engine still runs the same module after every rejection.
+    assert_eq!(eval_bytecode(engine, &bytes), CORTEX_OK);
+    assert_eq!(output(engine), "4\n");
+    assert_eq!(error_code(engine), "");
+    unsafe { cortex_engine_free(engine) };
+}
+
+#[test]
+fn the_committed_bytecode_fixture_still_runs() {
+    // Shared with the Python suite; regenerate it when the container version
+    // changes (see docs/FFI.md).
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../python/tests/fixtures/hello.cortexc");
+    let bytes = std::fs::read(&path).expect("the committed bytecode fixture is readable");
+    assert!(bytes.len() < 1024, "keep the fixture tiny");
+
+    let engine = cortex_engine_new();
+    assert_eq!(eval_bytecode(engine, &bytes), CORTEX_OK);
+    assert_eq!(output(engine), "4\n");
+    assert_eq!(error_code(engine), "");
     unsafe { cortex_engine_free(engine) };
 }
 

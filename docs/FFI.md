@@ -31,7 +31,10 @@ The crate produces three artifacts in `target/<profile>/`:
 
 An engine owns one VM, one module and one heap. Definitions from one
 `cortex_engine_eval` call stay visible to the next, exactly like the native REPL,
-until `cortex_engine_reset` or `cortex_engine_free`.
+until `cortex_engine_reset` or `cortex_engine_free`. A
+`cortex_engine_eval_bytecode` call is the exception: a precompiled module
+replaces the engine's whole definition set, so anything defined before it is
+gone.
 
 ```c
 typedef struct cortex_engine cortex_engine_t;   /* opaque */
@@ -42,6 +45,7 @@ typedef struct cortex_engine cortex_engine_t;   /* opaque */
 | `cortex_engine_t *cortex_engine_new(void)` | Create an engine; `NULL` if allocation fails. |
 | `void cortex_engine_free(cortex_engine_t *engine)` | Free it; `NULL` is ignored. |
 | `int32_t cortex_engine_eval(cortex_engine_t *engine, const char *name, const char *source)` | Evaluate one snippet; `name` labels diagnostics, `source` is Cortex source. |
+| `int32_t cortex_engine_eval_bytecode(cortex_engine_t *engine, const uint8_t *bytes, size_t len)` | Run a precompiled module; see [Running precompiled bytecode](#running-precompiled-bytecode). |
 | `int32_t cortex_engine_call(cortex_engine_t *engine, const char *name, const cortex_value_t *const *args, size_t argc)` | Call a top-level function with primitive arguments; see [Calling a function with values](#calling-a-function-with-values). |
 | `void cortex_engine_reset(cortex_engine_t *engine)` | Drop definitions, heap values, output and error. |
 | `const uint8_t *cortex_engine_output_ptr(const cortex_engine_t *engine)` | Output of the last eval or call; `NULL` when empty. |
@@ -113,6 +117,102 @@ twice is a host bug. The output, error-code and error-message pointers follow th
 same lifetime rules as `eval`: valid until the next eval, call, reset or free on
 that engine.
 
+## Running precompiled bytecode
+
+`cortex_engine_eval_bytecode` runs a module written by the Cortex bytecode writer
+(`cortex_bytecode::serialize`, the same container `cortex build --emit bytecode`
+writes to a `.cortexc` file) instead of parsing source text. A host ships a
+prebuilt program, or a toolchain hands a compiled module to the runtime, without
+shipping the compiler.
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <cortex_ffi.h>
+
+int main(void) {
+    cortex_engine_t *engine = cortex_engine_new();
+    if (engine == NULL) {
+        return 1;
+    }
+
+    FILE *file = fopen("hello.cortexc", "rb");
+    fseek(file, 0, SEEK_END);
+    long length = ftell(file);
+    fseek(file, 0, SEEK_SET);
+    uint8_t *bytes = malloc((size_t)length);
+    fread(bytes, 1, (size_t)length, file);
+    fclose(file);
+
+    int32_t status = cortex_engine_eval_bytecode(engine, bytes, (size_t)length);
+    free(bytes);
+    if (status != CORTEX_OK) {
+        fprintf(stderr, "%s: %s\n", cortex_engine_error_code(engine),
+                cortex_engine_error_message(engine));
+        cortex_engine_free(engine);
+        return 1;
+    }
+    fwrite(cortex_engine_output_ptr(engine), 1,
+           cortex_engine_output_len(engine), stdout);
+    cortex_engine_free(engine);
+    return 0;
+}
+```
+
+```python
+from cortex_ffi import CortexEngine
+
+with CortexEngine() as engine:
+    with open("hello.cortexc", "rb") as file:
+        print(engine.eval_bytecode(file.read()), end="")
+```
+
+Replacement semantics: a module is not merged into the session. The engine
+builds a fresh VM for it, so definitions, globals, heap values and frames from
+earlier `eval` or `call` work are dropped, and the module's own `main` runs once.
+The engine keeps its limits (heap size, call depth, timeout) and its output
+capture, so `cortex_engine_output_ptr` / `_len`, `cortex_engine_error_code` and
+`cortex_engine_error_message` behave exactly as they do after `eval`.
+
+What the engine does with the buffer:
+
+- `len` above `CORTEX_MAX_BYTECODE_BYTES` (64 MiB) returns
+  `CORTEX_ERROR_INVALID_ARGUMENT` before the buffer is read, so a wrong length
+  cannot make the engine walk through memory.
+- A `NULL` buffer with `len > 0` returns `CORTEX_ERROR_INVALID_ARGUMENT`.
+- `len == 0` never dereferences the pointer: it reaches the deserializer, which
+  reports its malformed-container diagnostic.
+- Malformed, truncated, mis-versioned or unverifiable bytes return
+  `CORTEX_ERROR_EVAL` with a `CTX204` diagnostic and nothing runs. A module that
+  deserializes but fails verification — a broken line table, a missing `Return`,
+  an out-of-range jump — is rejected the same way, before any instruction runs.
+- A runtime failure inside the module is a normal eval failure: `CORTEX_ERROR_EVAL`
+  with the module's diagnostic code. Bytecode carries no source text, so the
+  diagnostic reports a line and column but no source excerpt.
+
+After a successful bytecode run the module's functions are callable with
+`cortex_engine_call`, because the engine rebuilds its function-name table from
+the module's function table. The container does not record which protos are
+methods, so method names land in that table too and the engine keeps no method
+dispatch table: a bytecode module starts a fresh definition set, so define and
+call what you need from one module.
+
+Bytecode is never part of the `cortex_value_t` argument API: value handles carry
+only null, bool, int, float and string.
+
+One tiny module is committed so both suites cover the success path without
+compiling anything at test time: `python/tests/fixtures/hello.cortexc` is
+`show 2 + 2` (147 bytes) and must print `4\n`. The Python suite runs it through
+`CortexEngine.eval_bytecode` and checks that it replaced the engine's earlier
+definitions; `crates/cortex-ffi/tests/abi.rs` loads the same file, so a
+container-version bump fails loudly instead of silently rot. Regenerate it when
+the format changes:
+
+```bash
+printf 'show 2 + 2\n' > /tmp/hello.cx
+cortex build /tmp/hello.cx --emit bytecode --output python/tests/fixtures/hello.cortexc
+```
+
 ## Error contract
 
 | Status | Value | Meaning |
@@ -136,6 +236,10 @@ are not diagnostics:
 with `(line N)` when the diagnostic has a line. The message always contains the
 code. Diagnostic codes are documented in [`DIAGNOSTICS.md`](DIAGNOSTICS.md).
 
+A bytecode container that cannot be deserialized or verified reports `CTX204`
+with status `CORTEX_ERROR_EVAL`, so a host can tell "the module is broken" apart
+from "the program failed at runtime".
+
 No Rust panic ever unwinds across the boundary: every entry point wraps its work
 in `catch_unwind` and reports `CORTEX_ERROR_PANIC`. A caught panic still runs the
 process-wide panic hook, so the panic text reaches stderr unless the host
@@ -148,13 +252,14 @@ installs its own hook.
   are the exception: the host owns those and frees each one with
   `cortex_value_free`.
 - Output, error-code and error-message pointers stay valid until the next eval,
-  call, reset or free on that engine. The version pointer is static.
+  call, bytecode run, reset or free on that engine. The version pointer is
+  static.
 - `cortex_engine_output_ptr` returns `NULL` when there is no output. Always read
   `cortex_engine_output_len` first.
 - An engine owns a single-threaded VM. Use one engine per thread, or serialise
   calls with a lock; different engines are independent.
 - Every entry point tolerates a `NULL` engine: accessors return `NULL`/`0`,
-  `reset` and `free` do nothing, and `eval` and `call` return
+  `reset` and `free` do nothing, and `eval`, `eval_bytecode` and `call` return
   `CORTEX_ERROR_INVALID_ARGUMENT`.
 - Arguments are NUL-terminated UTF-8. Text containing an interior NUL cannot be
   passed through the C ABI.
@@ -297,10 +402,17 @@ with CortexEngine() as engine:
 ```
 
 - `CortexEngine(library=None)` — context manager with `eval(source, name="<python>")`,
-  `call(name, *args)`, `output()`, `reset()`, `close()` and `closed`.
+  `eval_bytecode(data)`, `call(name, *args)`, `output()`, `reset()`, `close()`
+  and `closed`.
 - `eval` returns the captured output and raises `CortexError` on failure.
   `CortexError` carries `code` (the ABI status), `error_code` (the diagnostic
   token) and `message`.
+- `eval_bytecode(data)` runs a precompiled module, replacing the engine's
+  definitions, and returns its captured output. `data` must be `bytes` or
+  `bytearray`; any other type raises `TypeError`, including `memoryview`. Empty
+  payloads and malformed modules raise `CortexError` with `code == ERROR_EVAL`
+  and `error_code == "CTX204"`. Buffers above `cortex_ffi.MAX_BYTECODE_BYTES`
+  (64 MiB) raise `CortexError` with `code == ERROR_INVALID_ARGUMENT`.
 - `call(name, *args)` invokes a function the engine already defines and returns
   its captured output, exactly like `eval`. Arguments must be `None`, `bool`,
   `int`, `float` or `str`; any other type raises `TypeError`. Integers must fit
@@ -378,17 +490,21 @@ first-class N-API addon is a later slice of #499.
 ## Testing
 
 ```bash
-cargo test -p cortex-ffi          # Rust ABI tests: success, persistence, errors, reset, free, call
-cargo test -p cortex-runtime      # ReplSession::call with primitive arguments
+cargo test -p cortex-ffi          # Rust ABI tests: success, persistence, errors, reset, free, call, bytecode
+cargo test -p cortex-runtime      # ReplSession::call and ReplSession::eval_bytecode
 bash scripts/test-ffi-python.sh   # builds the cdylib and runs the ctypes tests
 ```
 
 `scripts/test-ffi-python.sh` exits `0` with an explanation when no Python
 interpreter is installed, so it is safe to call from CI on a bare Rust image.
+The Python suite reads the committed `python/tests/fixtures/hello.cortexc`, and
+`the_committed_bytecode_fixture_still_runs` loads the same file from Rust, so the
+fixture is checked even on a Rust-only runner.
 
 ## Not in this slice
 
 Tracked by #499: host callbacks (Cortex calling back into the embedding
 language), composite value handles (lists, dicts, class instances), a
-PyO3/maturin wheel, an N-API addon, header generation from a single definition,
-and the capability table from the v3 design notes (section 5.9).
+self-contained wheel (PyO3/maturin), a Node N-API addon, header generation from a
+single definition, and the capability table from the v3 design notes
+(section 5.9).

@@ -502,6 +502,42 @@ impl ReplSession {
         }
     }
 
+    /// Runs a serialized bytecode module produced by
+    /// [`cortex_bytecode::serialize`].
+    ///
+    /// The module replaces the whole session: a fresh VM is built for it, so
+    /// definitions, globals, heap values and frames from earlier `eval` calls are
+    /// dropped instead of being merged. The session's [`RunOptions`] limits
+    /// (heap size, call depth, timeout) and output capture are kept.
+    ///
+    /// Bytecode carries no source text, so runtime diagnostics point at line and
+    /// column without a source excerpt. Malformed bytes and modules that fail
+    /// verification are reported as diagnostics, never as a panic.
+    pub fn eval_bytecode(&mut self, bytes: &[u8]) -> Result<ReplResult, RunFailure> {
+        let module = cortex_bytecode::deserialize(bytes).map_err(|diagnostics| RunFailure {
+            output: String::new(),
+            diagnostics,
+        })?;
+        if let Err(diagnostics) = cortex_bytecode::verify(&module) {
+            return Err(RunFailure {
+                output: String::new(),
+                diagnostics,
+            });
+        }
+        self.replace_module(module);
+        self.prepare_execution();
+        match self.vm.run() {
+            Ok(value) => Ok(self.finish(value)),
+            Err(error) => {
+                self.vm.reset_execution();
+                Err(RunFailure {
+                    output: self.capture.borrow().clone(),
+                    diagnostics: vec![runtime_diagnostic(error, None)],
+                })
+            }
+        }
+    }
+
     /// Calls a top-level function by name with primitive arguments.
     ///
     /// Definitions, globals and heap objects from earlier [`ReplSession::eval`]
@@ -522,6 +558,30 @@ impl ReplSession {
                 })
             }
         }
+    }
+
+    /// Installs a module as the session's only definition set: a fresh VM, a
+    /// fresh capture and a rebuilt name table, so nothing from the previous
+    /// module survives.
+    fn replace_module(&mut self, module: cortex_bytecode::Module) {
+        let host = CaptureHost::default();
+        self.capture = host.out.clone();
+        let mut vm = new_vm(module, Box::new(host));
+        vm.set_memory_limit(self.options.max_heap_bytes);
+        self.module = vm.module().clone();
+        // The container does not record which protos are methods, so only the
+        // function table is recoverable: every non-`main` proto is registered by
+        // name, and method dispatch tables stay empty.
+        self.function_indices = self
+            .module
+            .functions
+            .iter()
+            .enumerate()
+            .filter(|(_, function)| function.name != "main")
+            .map(|(index, function)| (function.name.clone(), index))
+            .collect();
+        self.method_indices.clear();
+        self.vm = vm;
     }
 
     /// Applies the per-run limits, drops leftover execution state and clears the

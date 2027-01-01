@@ -11,3 +11,6 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 cortex-runtime = { path = "../cortex-runtime", version = "4.1.0" }
+
+[dev-dependencies]
+cortex-bytecode = { path = "../cortex-bytecode", version = "4.1.0" }
