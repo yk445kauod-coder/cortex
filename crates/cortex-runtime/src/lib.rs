@@ -28,6 +28,19 @@ pub struct ReplResult {
     pub value: Option<String>,
 }
 
+/// A primitive argument for [`ReplSession::call`].
+///
+/// Hosts that embed the runtime build these from their own values instead of
+/// generating Cortex source; composite values stay in the VM heap.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CallArg {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+}
+
 #[derive(Debug)]
 pub struct RunFailure {
     pub output: String,
@@ -476,6 +489,44 @@ impl ReplSession {
         self.function_indices = compiled.function_indices;
         self.method_indices = compiled.method_indices;
         self.vm.replace_module(self.module.clone());
+        self.prepare_execution();
+        match self.vm.run() {
+            Ok(value) => Ok(self.finish(value)),
+            Err(error) => {
+                self.vm.reset_execution();
+                Err(RunFailure {
+                    output: self.capture.borrow().clone(),
+                    diagnostics: vec![runtime_diagnostic(error, Some(source))],
+                })
+            }
+        }
+    }
+
+    /// Calls a top-level function by name with primitive arguments.
+    ///
+    /// Definitions, globals and heap objects from earlier [`ReplSession::eval`]
+    /// calls stay in place, so a host can define a function once and call it
+    /// many times. Arguments are converted to VM values; strings are copied into
+    /// the VM heap. Failures are reported with the same diagnostic formatting as
+    /// `eval`.
+    pub fn call(&mut self, name: &str, args: &[CallArg]) -> Result<ReplResult, RunFailure> {
+        self.prepare_execution();
+        let values = self.alloc_args(args);
+        match self.vm.call_named(name, &values) {
+            Ok(value) => Ok(self.finish(value)),
+            Err(error) => {
+                self.vm.reset_execution();
+                Err(RunFailure {
+                    output: self.capture.borrow().clone(),
+                    diagnostics: vec![runtime_diagnostic(error, None)],
+                })
+            }
+        }
+    }
+
+    /// Applies the per-run limits, drops leftover execution state and clears the
+    /// capture, so a run never sees output or frames from the previous one.
+    fn prepare_execution(&mut self) {
         self.vm.reset_execution();
         self.vm.set_memory_limit(self.options.max_heap_bytes);
         self.vm.set_max_call_depth(self.options.max_call_depth);
@@ -484,25 +535,28 @@ impl ReplSession {
             self.options.timeout_hard,
         );
         self.capture.borrow_mut().clear();
-        match self.vm.run() {
-            Ok(value) => {
-                let value = if matches!(value, Value::Null) {
-                    None
-                } else {
-                    Some(self.vm.value_to_string(value))
-                };
-                Ok(ReplResult {
-                    output: self.capture.borrow().clone(),
-                    value,
-                })
-            }
-            Err(error) => {
-                self.vm.reset_execution();
-                Err(RunFailure {
-                    output: self.capture.borrow().clone(),
-                    diagnostics: vec![runtime_diagnostic(error, Some(source))],
-                })
-            }
+    }
+
+    fn alloc_args(&mut self, args: &[CallArg]) -> Vec<Value> {
+        args.iter()
+            .map(|arg| match arg {
+                CallArg::Null => Value::Null,
+                CallArg::Bool(value) => Value::Bool(*value),
+                CallArg::Int(value) => Value::Int(*value),
+                CallArg::Float(value) => Value::Float(*value),
+                CallArg::String(text) => self.vm.alloc_string(text.clone()),
+            })
+            .collect()
+    }
+
+    fn finish(&self, value: Value) -> ReplResult {
+        ReplResult {
+            output: self.capture.borrow().clone(),
+            value: if matches!(value, Value::Null) {
+                None
+            } else {
+                Some(self.vm.value_to_string(value))
+            },
         }
     }
 }

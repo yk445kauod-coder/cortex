@@ -81,6 +81,62 @@ class EngineTests(unittest.TestCase):
             engine.eval("show 1")
         engine.close()  # closing twice is safe
 
+    def test_call_passes_numbers_and_strings(self):
+        with CortexEngine() as engine:
+            engine.eval("func add(a, b) {\n  return a + b\n}")
+            engine.eval('func echo(text) {\n  return "echo: " + text\n}')
+            self.assertEqual(engine.call("add", 2, 3), "5\n")
+            self.assertEqual(engine.call("add", -1, 1.5), "0.5\n")
+            self.assertEqual(engine.call("echo", "hi"), "echo: hi\n")
+            # A string argument is a value, never source text.
+            self.assertEqual(engine.call("echo", "1 + 1"), "echo: 1 + 1\n")
+
+    def test_call_keeps_printed_output(self):
+        with CortexEngine() as engine:
+            engine.eval(
+                'func greet(name) {\n  show "hello " + name\n  return name\n}'
+            )
+            self.assertEqual(engine.call("greet", "world"), "hello world\nworld\n")
+
+    def test_call_reports_an_unknown_function(self):
+        with CortexEngine() as engine:
+            with self.assertRaises(CortexError) as caught:
+                engine.call("missing_function", 1)
+            error = caught.exception
+            self.assertEqual(error.code, ERROR_EVAL)
+            self.assertEqual(error.error_code, "CTX003")
+            self.assertIn("missing_function", error.message)
+            # The engine still works after a failed call.
+            self.assertEqual(engine.eval("show 1 + 1"), "2\n")
+
+    def test_call_rejects_unsupported_types(self):
+        with CortexEngine() as engine:
+            engine.eval("func identity(value) {\n  return value\n}")
+            engine.eval("func describe(value) {\n  return str(value)\n}")
+            for bad in ([1, 2], {"a": 1}, object(), b"bytes"):
+                with self.assertRaises(TypeError):
+                    engine.call("identity", bad)
+            # Nothing was leaked or left broken: valid calls still work, and
+            # a null argument yields no output, exactly like a null eval value.
+            self.assertEqual(engine.call("identity", None), "")
+            self.assertEqual(engine.call("describe", None), "null\n")
+            self.assertEqual(engine.call("describe", True), "true\n")
+            self.assertEqual(engine.call("describe", 2.5), "2.5\n")
+
+    def test_call_rejects_too_many_arguments(self):
+        with CortexEngine() as engine:
+            engine.eval("func count(*rest) {\n  return len(rest)\n}")
+            with self.assertRaises(CortexError) as caught:
+                engine.call("count", *range(cortex_ffi.MAX_CALL_ARGS + 1))
+            self.assertEqual(caught.exception.code, ERROR_INVALID_ARGUMENT)
+
+    def test_call_requires_an_open_engine(self):
+        engine = CortexEngine()
+        engine.close()
+        with self.assertRaises(CortexError) as caught:
+            engine.call("add", 1, 2)
+        self.assertEqual(caught.exception.code, cortex_ffi.ENGINE_UNAVAILABLE)
+
     def test_library_version_matches_package(self):
         self.assertEqual(cortex_ffi.version(), cortex_ffi.__version__)
 

@@ -14,6 +14,13 @@ The engine keeps definitions between ``eval`` calls, exactly like the native
 REPL. ``eval`` returns the captured output of the snippet (``show`` output plus
 the value of a trailing expression); a failed snippet raises :class:`CortexError`
 carrying the ABI status code and the Cortex diagnostic code.
+
+``call`` invokes a function the engine already defines, with Python values
+instead of source text:
+
+    with CortexEngine() as engine:
+        engine.eval("func add(a, b) {\n  return a + b\n}")
+        print(engine.call("add", 2, 3), end="")  # 5
 """
 
 from __future__ import annotations
@@ -30,6 +37,7 @@ __all__ = [
     "ERROR_INVALID_ARGUMENT",
     "ERROR_PANIC",
     "LIBRARY_NOT_FOUND",
+    "MAX_CALL_ARGS",
     "OK",
     "abi_version",
     "load_library",
@@ -38,7 +46,7 @@ __all__ = [
 
 __version__ = "4.2.7"
 
-# Status codes returned by cortex_engine_eval.
+# Status codes returned by cortex_engine_eval and cortex_engine_call.
 OK = 0
 ERROR_EVAL = 1
 ERROR_INVALID_ARGUMENT = 2
@@ -47,6 +55,12 @@ ERROR_PANIC = 3
 # Client-side codes, never returned by the C library.
 LIBRARY_NOT_FOUND = -1
 ENGINE_UNAVAILABLE = -2
+
+# Largest argument count cortex_engine_call accepts (CORTEX_MAX_CALL_ARGS).
+MAX_CALL_ARGS = 64
+
+_INT_MIN = -(2**63)
+_INT_MAX = 2**63 - 1
 
 LIBRARY_ENV = "CORTEX_FFI_LIBRARY"
 
@@ -84,6 +98,25 @@ def _configure(library):
         ctypes.c_char_p,
         ctypes.c_char_p,
     ]
+    library.cortex_engine_call.restype = ctypes.c_int32
+    library.cortex_engine_call.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_size_t,
+    ]
+    library.cortex_value_new_null.restype = ctypes.c_void_p
+    library.cortex_value_new_null.argtypes = []
+    library.cortex_value_new_bool.restype = ctypes.c_void_p
+    library.cortex_value_new_bool.argtypes = [ctypes.c_int32]
+    library.cortex_value_new_int.restype = ctypes.c_void_p
+    library.cortex_value_new_int.argtypes = [ctypes.c_int64]
+    library.cortex_value_new_float.restype = ctypes.c_void_p
+    library.cortex_value_new_float.argtypes = [ctypes.c_double]
+    library.cortex_value_new_string.restype = ctypes.c_void_p
+    library.cortex_value_new_string.argtypes = [ctypes.c_char_p]
+    library.cortex_value_free.restype = None
+    library.cortex_value_free.argtypes = [ctypes.c_void_p]
     library.cortex_engine_reset.restype = None
     library.cortex_engine_reset.argtypes = [ctypes.c_void_p]
     library.cortex_engine_output_ptr.restype = ctypes.c_void_p
@@ -144,6 +177,42 @@ def _decode(value):
     return "" if value is None else value.decode("utf-8", "replace")
 
 
+def _invalid_argument(message):
+    return CortexError(
+        message,
+        code=ERROR_INVALID_ARGUMENT,
+        error_code="CORTEX_FFI_INVALID_ARGUMENT",
+    )
+
+
+def _value_handle(library, arg):
+    """Builds one value handle for ``arg``; the caller frees it."""
+    if arg is None:
+        return library.cortex_value_new_null()
+    if isinstance(arg, bool):
+        return library.cortex_value_new_bool(1 if arg else 0)
+    if isinstance(arg, int):
+        if not _INT_MIN <= arg <= _INT_MAX:
+            raise ValueError(
+                "integer argument {} does not fit in 64 bits".format(arg)
+            )
+        return library.cortex_value_new_int(arg)
+    if isinstance(arg, float):
+        return library.cortex_value_new_float(arg)
+    if isinstance(arg, str):
+        encoded = arg.encode("utf-8")
+        if b"\0" in encoded:
+            raise _invalid_argument(
+                "string argument contains a NUL byte, which the C ABI cannot carry"
+            )
+        return library.cortex_value_new_string(encoded)
+    raise TypeError(
+        "cannot pass {} to a Cortex function; expected None, bool, int, float or str".format(
+            type(arg).__name__
+        )
+    )
+
+
 class CortexEngine:
     """A persistent Cortex engine.
 
@@ -181,8 +250,57 @@ class CortexEngine:
             raise CortexError(self._error_message(), code=status, error_code=self._error_code())
         return self.output()
 
+    def call(self, name, *args):
+        """Calls a top-level Cortex function and returns its captured output.
+
+        ``name`` is the function name and ``args`` are its arguments, which must
+        be ``None``, ``bool``, ``int``, ``float`` or ``str``; any other type
+        raises :class:`TypeError`. The function must already exist on the engine,
+        normally defined by an earlier :meth:`eval` call. Output and errors behave
+        exactly like :meth:`eval`: the return value is appended to the output of
+        anything the function printed.
+        """
+        engine = self._require_engine()
+        if not isinstance(name, str):
+            raise TypeError(
+                "the function name must be a str, not {}".format(type(name).__name__)
+            )
+        name_bytes = name.encode("utf-8")
+        if b"\0" in name_bytes:
+            raise _invalid_argument(
+                "name contains a NUL byte, which the C ABI cannot carry"
+            )
+        if len(args) > MAX_CALL_ARGS:
+            raise _invalid_argument(
+                "at most {} arguments are supported, got {}".format(
+                    MAX_CALL_ARGS, len(args)
+                )
+            )
+
+        handles = []
+        try:
+            for argument in args:
+                handle = _value_handle(self._library, argument)
+                if not handle:
+                    raise _invalid_argument(
+                        "cannot allocate a value handle for {!r}".format(argument)
+                    )
+                handles.append(handle)
+            array = (ctypes.c_void_p * len(handles))(*handles) if handles else None
+            status = self._library.cortex_engine_call(
+                engine, name_bytes, array, len(handles)
+            )
+            if status != OK:
+                raise CortexError(
+                    self._error_message(), code=status, error_code=self._error_code()
+                )
+            return self.output()
+        finally:
+            for handle in handles:
+                self._library.cortex_value_free(handle)
+
     def output(self):
-        """Returns the output captured by the last eval."""
+        """Returns the output captured by the last eval or call."""
         engine = self._require_engine()
         length = self._library.cortex_engine_output_len(engine)
         if not length:

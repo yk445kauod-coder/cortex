@@ -1,7 +1,7 @@
 use cortex_runtime::{
-    ReplSession, RunOptions, compile_source, run_module, run_module_capture, run_module_stdin,
-    run_module_stdin_with, run_module_with_host, run_source, run_source_capture, run_source_repl,
-    run_source_stdin, run_source_stdin_with, run_source_with_host,
+    CallArg, ReplSession, RunOptions, compile_source, run_module, run_module_capture,
+    run_module_stdin, run_module_stdin_with, run_module_with_host, run_source, run_source_capture,
+    run_source_repl, run_source_stdin, run_source_stdin_with, run_source_with_host,
 };
 use cortex_vm::Host;
 
@@ -63,4 +63,59 @@ fn repl_session_keeps_heap_limit_and_reports_values_and_errors() {
     assert_eq!(session.eval("show 3", "<repl>").unwrap().output, "3\n");
 
     assert!(run_source_repl("1 + 2", "<repl>").unwrap().value.is_some());
+}
+
+#[test]
+fn repl_session_calls_a_function_with_primitive_arguments() {
+    let mut session = ReplSession::new("<repl>");
+    session
+        .eval("func add(a, b) {\n  return a + b\n}", "<repl>")
+        .unwrap();
+
+    let result = session
+        .call("add", &[CallArg::Int(2), CallArg::Int(3)])
+        .unwrap();
+    assert_eq!(result.value.as_deref(), Some("5"));
+    assert_eq!(result.output, "");
+
+    // Definitions persist, so the same function is callable again.
+    let result = session
+        .call("add", &[CallArg::Float(1.5), CallArg::Int(2)])
+        .unwrap();
+    assert_eq!(result.value.as_deref(), Some("3.5"));
+
+    // Arguments are values, not source: a string is a string, not an expression.
+    session
+        .eval("func echo(text) {\n  return \"got \" + text\n}", "<repl>")
+        .unwrap();
+    let result = session
+        .call("echo", &[CallArg::String("1 + 1".to_string())])
+        .unwrap();
+    assert_eq!(result.value.as_deref(), Some("got 1 + 1"));
+
+    let result = session.call("echo", &[CallArg::Null]).unwrap_err();
+    assert!(
+        result.diagnostics.iter().any(|d| d.code.starts_with("CTX")),
+        "a type error needs a diagnostic: {:?}",
+        result.diagnostics
+    );
+    assert!(!result.diagnostics[0].message_en.is_empty());
+}
+
+#[test]
+fn repl_session_call_reports_unknown_functions_and_keeps_the_session_usable() {
+    let mut session = ReplSession::new("<repl>");
+    let failure = session.call("missing_function", &[]).unwrap_err();
+    assert_eq!(failure.diagnostics.len(), 1);
+    assert_eq!(failure.diagnostics[0].code, "CTX003");
+    assert!(
+        failure.diagnostics[0]
+            .message_en
+            .contains("missing_function"),
+        "the message should name the function: {}",
+        failure.diagnostics[0].message_en
+    );
+
+    // A failed call leaves no frames behind, so the next eval still runs.
+    assert_eq!(session.eval("show 2 + 2", "<repl>").unwrap().output, "4\n");
 }

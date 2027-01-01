@@ -21,6 +21,29 @@
  * definitions from one snippet are visible to the next. cortex_engine_reset()
  * discards them.
  *
+ * Calling a function
+ * ------------------
+ * cortex_engine_call() invokes a top-level function by name with primitive
+ * arguments instead of evaluating source text. Build one opaque value handle per
+ * argument, pass an array of them, and free every handle afterwards:
+ *
+ *   cortex_engine_eval(engine, "<host>", "func add(a, b) {\n  return a + b\n}");
+ *
+ *   cortex_value_t *two = cortex_value_new_int(2);
+ *   cortex_value_t *three = cortex_value_new_int(3);
+ *   const cortex_value_t *args[2] = { two, three };
+ *   int32_t status = cortex_engine_call(engine, "add", args, 2);
+ *   // status == CORTEX_OK and the output is "5\n"
+ *
+ *   cortex_value_free(two);
+ *   cortex_value_free(three);
+ *
+ * Supported argument types are null, bool, int, float and string, one
+ * constructor each. At most CORTEX_MAX_CALL_ARGS arguments are accepted; a
+ * larger count is rejected before the array is read. Arguments are copied into
+ * the engine's heap during the call: the engine never takes ownership of a
+ * handle, so the host frees each one with cortex_value_free().
+ *
  * Status codes
  * ------------
  *   CORTEX_OK                     0  success; captured output is available
@@ -28,25 +51,29 @@
  *   CORTEX_ERROR_INVALID_ARGUMENT 2  null handle, null string or non-UTF-8 text
  *   CORTEX_ERROR_PANIC            3  the runtime panicked; it was caught here
  *
- * cortex_engine_error_code() returns a machine-readable token for the last eval:
- * a Cortex diagnostic code such as "CTX201", or one of
+ * cortex_engine_error_code() returns a machine-readable token for the last eval
+ * or call: a Cortex diagnostic code such as "CTX201", or one of
  * "CORTEX_FFI_INVALID_ARGUMENT", "CORTEX_FFI_EVAL_FAILED", "CORTEX_FFI_PANIC".
- * It returns "" after a successful eval.
+ * It returns "" after a successful eval or call.
  *
  * Ownership and threading
  * -----------------------
  *   - Every pointer returned by this API is owned by the library or the engine.
- *     Callers must copy it immediately and must never free() it.
+ *     Callers must copy it immediately and must never free() it. Value handles
+ *     from cortex_value_new_*() are the exception: the caller owns those and
+ *     frees each one with cortex_value_free().
  *   - Output, error code and error message pointers stay valid until the next
- *     cortex_engine_eval(), cortex_engine_reset() or cortex_engine_free() on the
- *     same engine. The version pointer is static and always valid.
+ *     cortex_engine_eval(), cortex_engine_call(), cortex_engine_reset() or
+ *     cortex_engine_free() on the same engine. The version pointer is static and
+ *     always valid.
  *   - cortex_engine_output_ptr() returns NULL when there is no output; always
  *     check cortex_engine_output_len() before reading.
  *   - An engine owns a single-threaded VM: use one engine per thread or
  *     serialise access. Different engines are independent.
  *   - Every entry point tolerates a NULL engine. Accessors return NULL or 0,
  *     cortex_engine_reset() and cortex_engine_free() do nothing, and
- *     cortex_engine_eval() returns CORTEX_ERROR_INVALID_ARGUMENT.
+ *     cortex_engine_eval() and cortex_engine_call() return
+ *     CORTEX_ERROR_INVALID_ARGUMENT.
  *   - No Rust panic ever crosses this boundary; it is reported as
  *     CORTEX_ERROR_PANIC. The panic message still reaches stderr through the
  *     process-wide Rust panic hook.
@@ -94,6 +121,12 @@ extern "C" {
 /* Opaque engine handle. */
 typedef struct cortex_engine cortex_engine_t;
 
+/* Opaque primitive call argument handle. */
+typedef struct cortex_value cortex_value_t;
+
+/* Largest argument count cortex_engine_call() accepts. */
+#define CORTEX_MAX_CALL_ARGS 64
+
 enum {
     CORTEX_OK = 0,
     CORTEX_ERROR_EVAL = 1,
@@ -111,19 +144,46 @@ void cortex_engine_free(cortex_engine_t *engine);
 int32_t cortex_engine_eval(cortex_engine_t *engine, const char *name,
                            const char *source);
 
+/* Calls a top-level function by name with argc primitive arguments. The engine
+ * copies the arguments and never takes ownership of the handles, which the host
+ * frees with cortex_value_free(). Returns a status code; output and error behave
+ * exactly as for cortex_engine_eval(). argc must be <= CORTEX_MAX_CALL_ARGS. */
+int32_t cortex_engine_call(cortex_engine_t *engine, const char *name,
+                           const cortex_value_t *const *args, size_t argc);
+
+/* Creates a null argument. Returns NULL if allocation fails. */
+cortex_value_t *cortex_value_new_null(void);
+
+/* Creates a boolean argument: 0 is false, anything else is true. */
+cortex_value_t *cortex_value_new_bool(int32_t value);
+
+/* Creates an integer argument. */
+cortex_value_t *cortex_value_new_int(int64_t value);
+
+/* Creates a floating-point argument. */
+cortex_value_t *cortex_value_new_float(double value);
+
+/* Creates a string argument by copying text, which must be NUL-terminated UTF-8.
+ * Returns NULL for NULL text, invalid UTF-8, or an allocation failure. */
+cortex_value_t *cortex_value_new_string(const char *text);
+
+/* Frees a value handle. Every handle must be freed exactly once by the caller;
+ * passing NULL does nothing. */
+void cortex_value_free(cortex_value_t *value);
+
 /* Discards definitions, heap values, output and error. Passing NULL does nothing. */
 void cortex_engine_reset(cortex_engine_t *engine);
 
-/* Captured output of the last eval; NULL when there is none. */
+/* Captured output of the last eval or call; NULL when there is none. */
 const uint8_t *cortex_engine_output_ptr(const cortex_engine_t *engine);
 
-/* Length in bytes of the last eval's captured output. */
+/* Length in bytes of the last eval's or call's captured output. */
 size_t cortex_engine_output_len(const cortex_engine_t *engine);
 
-/* Machine-readable error code of the last eval; "" on success. */
+/* Machine-readable error code of the last eval or call; "" on success. */
 const char *cortex_engine_error_code(const cortex_engine_t *engine);
 
-/* Human-readable error message of the last eval; "" on success. */
+/* Human-readable error message of the last eval or call; "" on success. */
 const char *cortex_engine_error_message(const cortex_engine_t *engine);
 
 /* Library version as a static NUL-terminated string. */

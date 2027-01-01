@@ -3,18 +3,24 @@
 //!
 //! This crate is the only audited `unsafe` boundary in the workspace: every
 //! other crate keeps `#![forbid(unsafe_code)]`. The exported surface is small on
-//! purpose: one opaque engine handle, an eval entry point, output and error
-//! accessors, a reset, a version string and an ABI-version accessor. A host
-//! creates an engine, evaluates snippets against it (definitions persist between
-//! calls), reads the captured output, and frees the engine.
+//! purpose: one opaque engine handle, an eval entry point, an opaque value handle
+//! for primitive call arguments, a call entry point, output and error accessors,
+//! a reset, a version string and an ABI-version accessor. A host creates an
+//! engine, evaluates snippets against it (definitions persist between calls),
+//! calls a function with value handles, reads the captured output, and frees the
+//! values and the engine.
 //!
 //! # Ownership
 //!
 //! Pointers returned by [`cortex_engine_output_ptr`], [`cortex_engine_error_code`],
 //! [`cortex_engine_error_message`] and [`cortex_engine_version`] are owned by the
 //! engine (or by the library, for the version string). They stay valid until the
-//! next eval, reset or free on that engine, so callers must copy them
+//! next eval or call, reset or free on that engine, so callers must copy them
 //! immediately.
+//!
+//! Value handles from the `cortex_value_new_*` functions are owned by the caller:
+//! free each one with [`cortex_value_free`] once the call that used it returned.
+//! The engine copies arguments during the call and never takes ownership.
 //!
 //! # Threading
 //!
@@ -32,7 +38,7 @@ use std::ffi::{CStr, CString, c_char, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
-use cortex_runtime::{ReplSession, RunOptions};
+use cortex_runtime::{CallArg, ReplResult, ReplSession, RunFailure, RunOptions};
 
 /// The call succeeded; the captured output (possibly empty) is available.
 pub const CORTEX_OK: c_int = 0;
@@ -42,6 +48,10 @@ pub const CORTEX_ERROR_EVAL: c_int = 1;
 pub const CORTEX_ERROR_INVALID_ARGUMENT: c_int = 2;
 /// The runtime panicked; the panic was caught at the ABI boundary.
 pub const CORTEX_ERROR_PANIC: c_int = 3;
+
+/// The largest number of arguments [`cortex_engine_call`] accepts, matching
+/// `CORTEX_MAX_CALL_ARGS` in `cortex_ffi.h`.
+pub const CORTEX_MAX_CALL_ARGS: usize = 64;
 
 /// The ABI generation, matching `CORTEX_FFI_ABI_VERSION` in `cortex_ffi.h`.
 ///
@@ -87,9 +97,24 @@ impl CortexEngine {
     }
 
     fn eval(&mut self, name: &str, source: &str) -> c_int {
-        self.output.clear();
-        self.clear_diagnostics();
-        match guard(AssertUnwindSafe(|| self.session.eval(source, name))) {
+        let outcome = guard(AssertUnwindSafe(|| self.session.eval(source, name)));
+        self.record(
+            outcome,
+            "the Cortex runtime panicked while evaluating the snippet",
+        )
+    }
+
+    fn call(&mut self, name: &str, args: &[CallArg]) -> c_int {
+        let outcome = guard(AssertUnwindSafe(|| self.session.call(name, args)));
+        self.record(
+            outcome,
+            "the Cortex runtime panicked while calling the function",
+        )
+    }
+
+    /// Stores the output and diagnostics of one run and returns its status.
+    fn record(&mut self, outcome: Option<Result<ReplResult, RunFailure>>, panic: &str) -> c_int {
+        match outcome {
             Some(Ok(result)) => {
                 self.output = result.output.into_bytes();
                 if let Some(value) = result.value {
@@ -125,10 +150,7 @@ impl CortexEngine {
                 CORTEX_ERROR_EVAL
             }
             None => {
-                self.set_error(
-                    CODE_PANIC,
-                    "the Cortex runtime panicked while evaluating the snippet",
-                );
+                self.set_error(CODE_PANIC, panic);
                 CORTEX_ERROR_PANIC
             }
         }
@@ -139,6 +161,22 @@ impl CortexEngine {
 /// diagnostic that quotes hostile source can never fail conversion.
 fn c_string(text: &str) -> CString {
     CString::new(text.replace('\0', " ")).unwrap_or_default()
+}
+
+/// A primitive call argument: one value a host passes to [`cortex_engine_call`].
+///
+/// The type is opaque to C hosts, which only ever hold a `cortex_value_t *`.
+/// Every handle is independent and owned by the caller: free each one with
+/// [`cortex_value_free`] once the call that uses it has returned. The engine
+/// copies the argument during the call and never takes ownership.
+pub struct CortexValue {
+    arg: CallArg,
+}
+
+impl CortexValue {
+    fn new(arg: CallArg) -> *mut Self {
+        guard(|| Box::into_raw(Box::new(Self { arg }))).unwrap_or(ptr::null_mut())
+    }
 }
 
 /// Runs `body`, turning a panic into `None` so it never unwinds across the ABI.
@@ -220,6 +258,127 @@ pub unsafe extern "C" fn cortex_engine_eval(
     };
 
     engine.eval(name, source)
+}
+
+/// Creates a `null` value handle. Returns null if allocation fails.
+#[unsafe(no_mangle)]
+pub extern "C" fn cortex_value_new_null() -> *mut CortexValue {
+    CortexValue::new(CallArg::Null)
+}
+
+/// Creates a boolean value handle from a C integer: zero is `false`, anything
+/// else is `true`. Returns null if allocation fails.
+#[unsafe(no_mangle)]
+pub extern "C" fn cortex_value_new_bool(value: c_int) -> *mut CortexValue {
+    CortexValue::new(CallArg::Bool(value != 0))
+}
+
+/// Creates an integer value handle. Returns null if allocation fails.
+#[unsafe(no_mangle)]
+pub extern "C" fn cortex_value_new_int(value: i64) -> *mut CortexValue {
+    CortexValue::new(CallArg::Int(value))
+}
+
+/// Creates a floating-point value handle. Returns null if allocation fails.
+#[unsafe(no_mangle)]
+pub extern "C" fn cortex_value_new_float(value: f64) -> *mut CortexValue {
+    CortexValue::new(CallArg::Float(value))
+}
+
+/// Creates a string value handle, copying `text` into the handle.
+///
+/// Returns null when `text` is null or not valid UTF-8, or when allocation
+/// fails.
+///
+/// # Safety
+///
+/// A non-null `text` must point to a NUL-terminated string that stays valid for
+/// the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cortex_value_new_string(text: *const c_char) -> *mut CortexValue {
+    let Some(text) = guard(|| unsafe { read_c_str(text) }).and_then(Result::ok) else {
+        return ptr::null_mut();
+    };
+    CortexValue::new(CallArg::String(text.to_string()))
+}
+
+/// Frees a value handle. Passing null is allowed and does nothing.
+///
+/// # Safety
+///
+/// `value` must be a pointer returned by one of the `cortex_value_new_*`
+/// functions that has not been freed, and must not be used again afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cortex_value_free(value: *mut CortexValue) {
+    if value.is_null() {
+        return;
+    }
+    let _ = guard(|| drop(unsafe { Box::from_raw(value) }));
+}
+
+/// Calls a top-level function by name with primitive arguments.
+///
+/// Definitions from earlier [`cortex_engine_eval`] calls stay visible. `args`
+/// holds `argc` value handles; the engine copies them during the call and never
+/// takes ownership, so the host frees each handle itself with
+/// [`cortex_value_free`]. `argc` is limited to [`CORTEX_MAX_CALL_ARGS`].
+///
+/// On success the return value and any output the function wrote are available
+/// through [`cortex_engine_output_ptr`], exactly like `eval`. On failure the
+/// status, code and message follow the same contract as `eval`.
+///
+/// # Safety
+///
+/// `engine` must be a live pointer from [`cortex_engine_new`]; `name` must be a
+/// NUL-terminated string valid for the call; when `argc` is non-zero, `args`
+/// must point to an array of `argc` live value handles.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cortex_engine_call(
+    engine: *mut CortexEngine,
+    name: *const c_char,
+    args: *const *const CortexValue,
+    argc: usize,
+) -> c_int {
+    let Some(engine) = (unsafe { engine.as_mut() }) else {
+        return CORTEX_ERROR_INVALID_ARGUMENT;
+    };
+    engine.output.clear();
+    engine.clear_diagnostics();
+
+    let name = match unsafe { read_c_str(name) } {
+        Ok(name) => name,
+        Err(reason) => {
+            engine.set_error(CODE_INVALID_ARGUMENT, &format!("name: {reason}"));
+            return CORTEX_ERROR_INVALID_ARGUMENT;
+        }
+    };
+    if argc > CORTEX_MAX_CALL_ARGS {
+        engine.set_error(
+            CODE_INVALID_ARGUMENT,
+            &format!("args: at most {CORTEX_MAX_CALL_ARGS} arguments are supported, got {argc}"),
+        );
+        return CORTEX_ERROR_INVALID_ARGUMENT;
+    }
+    if argc > 0 && args.is_null() {
+        engine.set_error(CODE_INVALID_ARGUMENT, "args: null argument array");
+        return CORTEX_ERROR_INVALID_ARGUMENT;
+    }
+
+    let mut values = Vec::with_capacity(argc);
+    for index in 0..argc {
+        // SAFETY: the caller guarantees `args` holds `argc` live handles.
+        let handle = unsafe { *args.add(index) };
+        let Some(value) = (unsafe { handle.as_ref() }) else {
+            engine.set_error(
+                CODE_INVALID_ARGUMENT,
+                &format!("args[{index}]: null value handle"),
+            );
+            return CORTEX_ERROR_INVALID_ARGUMENT;
+        };
+        values.push(value.arg.clone());
+    }
+
+    engine.call(name, &values)
 }
 
 /// Discards definitions, heap values and any output or error. Passing null does
