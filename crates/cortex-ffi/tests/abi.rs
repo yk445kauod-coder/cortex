@@ -5,10 +5,10 @@ use std::ffi::{CStr, CString};
 use std::ptr;
 
 use cortex_ffi::{
-    CORTEX_ERROR_EVAL, CORTEX_ERROR_INVALID_ARGUMENT, CORTEX_OK, CortexEngine,
-    cortex_engine_error_code, cortex_engine_error_message, cortex_engine_eval, cortex_engine_free,
-    cortex_engine_new, cortex_engine_output_len, cortex_engine_output_ptr, cortex_engine_reset,
-    cortex_engine_version,
+    CORTEX_ERROR_EVAL, CORTEX_ERROR_INVALID_ARGUMENT, CORTEX_FFI_ABI_VERSION, CORTEX_OK,
+    CortexEngine, cortex_engine_abi_version, cortex_engine_error_code, cortex_engine_error_message,
+    cortex_engine_eval, cortex_engine_free, cortex_engine_new, cortex_engine_output_len,
+    cortex_engine_output_ptr, cortex_engine_reset, cortex_engine_version,
 };
 
 fn c(value: &str) -> CString {
@@ -167,6 +167,12 @@ fn free_does_not_crash() {
         assert_eq!(eval(engine, "show \"hello\""), CORTEX_OK);
         unsafe { cortex_engine_free(engine) };
     }
+}
+
+#[test]
+fn abi_version_matches_the_header_generation() {
+    assert_eq!(cortex_engine_abi_version(), 1);
+    assert_eq!(cortex_engine_abi_version(), CORTEX_FFI_ABI_VERSION);
 }
 
 #[test]

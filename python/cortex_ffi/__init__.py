@@ -31,6 +31,7 @@ __all__ = [
     "ERROR_PANIC",
     "LIBRARY_NOT_FOUND",
     "OK",
+    "abi_version",
     "load_library",
     "version",
 ]
@@ -95,6 +96,8 @@ def _configure(library):
     library.cortex_engine_error_message.argtypes = [ctypes.c_void_p]
     library.cortex_engine_version.restype = ctypes.c_char_p
     library.cortex_engine_version.argtypes = []
+    library.cortex_engine_abi_version.restype = ctypes.c_uint32
+    library.cortex_engine_abi_version.argtypes = []
 
 
 def load_library(path=None):
@@ -239,3 +242,13 @@ def version(library=None):
     """Returns the version of the loaded Cortex library."""
     library = load_library() if library is None else _prepare(library, "the supplied library")
     return _decode(library.cortex_engine_version())
+
+
+def abi_version(library=None):
+    """Returns the ABI generation of the loaded Cortex library.
+
+    Compare it with the ABI version the host was built against and refuse to use
+    a library that reports a different one.
+    """
+    library = load_library() if library is None else _prepare(library, "the supplied library")
+    return library.cortex_engine_abi_version()

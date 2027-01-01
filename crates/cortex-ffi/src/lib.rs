@@ -4,9 +4,9 @@
 //! This crate is the only audited `unsafe` boundary in the workspace: every
 //! other crate keeps `#![forbid(unsafe_code)]`. The exported surface is small on
 //! purpose: one opaque engine handle, an eval entry point, output and error
-//! accessors, a reset and a version string. A host creates an engine, evaluates
-//! snippets against it (definitions persist between calls), reads the captured
-//! output, and frees the engine.
+//! accessors, a reset, a version string and an ABI-version accessor. A host
+//! creates an engine, evaluates snippets against it (definitions persist between
+//! calls), reads the captured output, and frees the engine.
 //!
 //! # Ownership
 //!
@@ -42,6 +42,13 @@ pub const CORTEX_ERROR_EVAL: c_int = 1;
 pub const CORTEX_ERROR_INVALID_ARGUMENT: c_int = 2;
 /// The runtime panicked; the panic was caught at the ABI boundary.
 pub const CORTEX_ERROR_PANIC: c_int = 3;
+
+/// The ABI generation, matching `CORTEX_FFI_ABI_VERSION` in `cortex_ffi.h`.
+///
+/// It changes only for a breaking change to the exported surface. Hosts compare
+/// the value they compiled against with [`cortex_engine_abi_version`] after
+/// loading the library.
+pub const CORTEX_FFI_ABI_VERSION: u32 = 1;
 
 const CODE_INVALID_ARGUMENT: &str = "CORTEX_FFI_INVALID_ARGUMENT";
 const CODE_PANIC: &str = "CORTEX_FFI_PANIC";
@@ -295,6 +302,15 @@ pub unsafe extern "C" fn cortex_engine_error_message(engine: *const CortexEngine
 #[unsafe(no_mangle)]
 pub extern "C" fn cortex_engine_version() -> *const c_char {
     VERSION.as_ptr().cast()
+}
+
+/// Returns the ABI generation of the loaded library.
+///
+/// Hosts compare this with the `CORTEX_FFI_ABI_VERSION` they compiled against
+/// and refuse to call the rest of the ABI when the two differ.
+#[unsafe(no_mangle)]
+pub extern "C" fn cortex_engine_abi_version() -> u32 {
+    CORTEX_FFI_ABI_VERSION
 }
 
 #[cfg(test)]
