@@ -12,6 +12,9 @@ func cache_new max_entries {
 }
 
 func cache_touch cache key {
+  if not has_key(cache["entries"], key) {
+    return false
+  }
   set cache["clock"] to cache["clock"] + 1
   set cache["entries"][key]["used"] to cache["clock"]
   set order to []

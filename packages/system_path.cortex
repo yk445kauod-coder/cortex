@@ -16,11 +16,16 @@ func system_path_path_split p {
 
 func system_path_ext p {
   set name to system_path_basename(p)
-  set i to index_of(name, ".")
-  if i < 0 {
+  set dot to -1
+  for i from 0 to len(name) - 1 {
+    if char_at(name, i) == "." {
+      set dot to i
+    }
+  }
+  if dot <= 0 or dot == len(name) - 1 {
     return ""
   }
-  return slice(name, i, len(name))
+  return slice(name, dot, len(name))
 }
 
 func system_path_basename p {
@@ -37,7 +42,33 @@ func system_path_dirname p {
 }
 
 func system_path_normalize_path p {
-  return replace(p, "//", "/")
+  set text to p
+  set absolute to starts_with(text, "/")
+  set out to []
+  for each part in split(text, "/") {
+    if part == "" or part == "." {
+      continue
+    }
+    if part == ".." {
+      if len(out) > 0 and last(out) != ".." {
+        set out to slice(out, 0, len(out) - 1)
+      } else {
+        if not absolute {
+          set out to push(out, part)
+        }
+      }
+      continue
+    }
+    set out to push(out, part)
+  }
+  set joined to join(out, "/")
+  if absolute {
+    return "/" + joined
+  }
+  if joined == "" {
+    return "."
+  }
+  return joined
 }
 
 func system_path_is_abs p {
@@ -45,11 +76,11 @@ func system_path_is_abs p {
 }
 
 func system_path_strip_ext p {
-  set i to index_of(p, ".")
-  if i < 0 {
+  set ext to system_path_ext(p)
+  if ext == "" {
     return p
   }
-  return slice(p, 0, i)
+  return slice(p, 0, len(p) - len(ext))
 }
 
 func system_path_add_ext p e {
