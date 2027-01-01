@@ -49,6 +49,7 @@ Limits: beta. Package-level happy-path cases are in `packages/behavior.tsv`; eve
 ai_knn 0.2.0 — ai
 
 Functions:
+- `ai_knn_check(ok message)`
 - `ai_knn_euclidean(a b)`
 - `ai_knn_manhattan(a b)`
 - `ai_knn_nearest(train_x train_y query)`
@@ -78,6 +79,8 @@ Limits: experimental; no compatibility guarantee. Inputs are validated only wher
 ai_metrics 0.2.0 — ai
 
 Functions:
+- `ai_metrics_check(ok message)`
+- `ai_metrics_check_pair(name predicted actual)`
 - `ai_metrics_accuracy(predicted actual)`
 - `ai_metrics_confusion(predicted actual positive)`
 - `ai_metrics_precision(predicted actual positive)`
