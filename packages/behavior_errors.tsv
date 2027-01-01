@@ -530,6 +530,9 @@ llm_providers	llm_openai_parse({})	non-empty choices list
 markdown	markdown_table([], 0)	non-empty list
 harness	harness_session_path("/tmp/x", "../pwn")	session id must contain only letters
 harness	harness_session_path("/tmp/x", "/abs")	session id must contain only letters
+harness	harness_walk("/tmp/x", "../", {})	harness_walk: relative path must not contain
+harness	harness_walk("/tmp/x", "/abs", {})	harness_walk: relative path must not be absolute
+harness	harness_subagent_dir("/tmp/x", "../pwn")	harness_subagent_dir: subagent id must not contain
 vector	vector_search({"items":[],"dim":2}, [0,0], -1)	k must not be negative
 vector	vector_load("{\"items\":[{\"embedding\":[1]}]}", 2)	embedding dimension does not match
 design	design_grid(0, 2, 2)	columns and width must be positive

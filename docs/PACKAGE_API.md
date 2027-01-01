@@ -655,6 +655,8 @@ harness 0.1.0 — agent
 Functions:
 - `harness_root(root)`
 - `harness_safe_id(id)`
+- `harness_safe_rel(rel)`
+- `harness_safe_subagent_id(id)`
 - `harness_session_path(root id)`
 - `harness_session_new(root id goal)`
 - `harness_session_load(root id)`
