@@ -48,5 +48,8 @@ func impulse_power work time {
 }
 
 func impulse_escape_velocity mass radius {
+  if radius <= 0 {
+    throw "impulse_escape_velocity: radius must be positive"
+  }
   return sqrt(2.0 * 6.674e-11 * mass / radius)
 }

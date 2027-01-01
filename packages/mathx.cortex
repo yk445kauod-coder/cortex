@@ -31,6 +31,9 @@ func clamp value low high {
 }
 
 func max_of values {
+  if len(values) == 0 {
+    throw "max_of: values must not be empty"
+  }
   set best to values[0]
   for each value in values {
     if value is greater than best {

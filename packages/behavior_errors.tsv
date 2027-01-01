@@ -543,3 +543,16 @@ ai_knn	ai_knn_accuracy([[0, 0]], ["a"], [[0, 0]], [], 1)	test_x and test_y must 
 ai_metrics	ai_metrics_accuracy([], [])	predicted and actual must not be empty
 ai_metrics	ai_metrics_mse([1], [1, 2])	predicted and actual must have the same length
 ai_metrics	ai_metrics_f1([], [], 1)	predicted and actual must not be empty
+mathx	max_of([])	max_of: values must not be empty
+echo	echo_envelope(0, 0, 0, 0, 0, 0)	echo_envelope: attack must be positive
+echo	echo_envelope(0, 1, 0, 0.5, 1, 4)	echo_envelope: decay must be positive
+echo	echo_envelope(0, 1, 1, 0.5, 0, 4)	echo_envelope: release must be positive
+echo	echo_envelope(0, 1, 1, 0.5, 1, 0)	echo_envelope: duration must be positive
+hpc	hpc_rank(0, 0)	hpc_rank: size must be positive
+impulse	impulse_escape_velocity(0, 0)	impulse_escape_velocity: radius must be positive
+nova	nova_escape_velocity(0, 0)	nova_escape_velocity: radius must be positive
+reagent	reagent_ideal_gas(0, 0, 0)	reagent_ideal_gas: volume must be positive
+reagent	reagent_ideal_gas(1, 22.4, 0)	reagent_ideal_gas: temperature must be positive
+robot_kinematics	robot_kinematics_wheel_turns(0, 0)	robot_kinematics_wheel_turns: radius must be positive
+robot_kinematics	robot_kinematics_ticks_to_distance(0, 0, 0)	robot_kinematics_ticks_to_distance: per_rev must be positive
+robot_kinematics	robot_kinematics_distance_to_ticks(0, 0, 0)	robot_kinematics_distance_to_ticks: radius must be positive
