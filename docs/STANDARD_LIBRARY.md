@@ -474,6 +474,12 @@ show x[[1, 0]]                  # 3.0
 | `tensor_one_hot(indices, classes)` | Build a `[N, classes]` one-hot tensor |
 | `tensor_attention(q, k, v[, mask][, causal])` | Scaled dot-product attention for `[T, D]` tensors |
 | `tensor_sum(value[, axis])` | Sum every element, or reduce one axis |
+| `tensor_mean(value[, axis])` | Mean every element, or reduce one axis |
+| `tensor_max(value[, axis])` | Largest element, overall or along one axis |
+| `tensor_argmax(value[, axis])` | `i64` index of the largest element; ties pick the first |
+| `tensor_softmax(value, axis)` | Numerically stable softmax along `axis` |
+| `tensor_slice(value, axis, start, end)` | Keep `start..end` along `axis`; negative bounds count from the end |
+| `tensor_gather(value, indices)` | Select rows with a list of integer indices |
 | `tensor_astype(value, dtype)` | Convert the stored element type |
 | `tensor_get(value, indices)` | One scalar or a sub-tensor; same as `value[indices]` |
 | `tensor_requires_grad(value)` | Whether an autograd graph is attached |
@@ -489,11 +495,30 @@ for a 1D tensor), and `type(t)` is `"tensor"`. Shape mismatches raise `CTX302`;
 out-of-range tensor indexes raise `CTX304`. Tensors are immutable: build a new
 tensor instead of assigning into one.
 
+`tensor_sum`, `tensor_mean`, `tensor_max` and `tensor_argmax` take an optional
+`axis`: pass `null` (or omit it) to reduce every element to a scalar, or an
+axis number to drop that axis from the shape. `tensor_mean` rejects an empty
+reduction dimension and `tensor_argmax` rejects an empty tensor; both raise
+`CTX302`. `tensor_max` returns values only, and `tensor_grad` splits its
+gradient evenly between positions that tie for the maximum. `tensor_argmax`
+returns `i64` indices and is detached, so it never takes part in autograd.
+
+```cortex
+set x to tensor([[1, 2, 3], [4, 5, 6]])
+show tensor_to_list(tensor_sum(x, 1))      # [6.0, 15.0]
+show tensor_to_list(tensor_mean(x, 0))     # [2.5, 3.5, 4.5]
+show tensor_to_list(tensor_max(x, 1))      # [3.0, 6.0]
+show tensor_to_list(tensor_argmax(x, 1))   # [2, 2]
+show tensor_to_list(tensor_softmax(x, 1))  # each row sums to 1
+show tensor_to_list(tensor_slice(x, 0, 1, 2))   # [[4.0, 5.0, 6.0]]
+show tensor_to_list(tensor_gather(x, [1, 0]))   # [[4.0, 5.0, 6.0], [1.0, 2.0, 3.0]]
+```
+
 Pass `true` as the fourth argument to `tensor(...)` to make a differentiable
-leaf. Every arithmetic, matmul, `relu`, `sum`, reshape, transpose, slice and
-astype operation then records a graph. `tensor_grad(loss, leaf)` returns the
-gradient; calling it with tensors that were not built with `requires_grad`
-raises `CTX302`.
+leaf. Every arithmetic, matmul, `relu`, `sum`, `mean`, `max`, `softmax`, slice,
+gather, reshape, transpose and astype operation then records a graph.
+`tensor_grad(loss, leaf)` returns the gradient; calling it with tensors that
+were not built with `requires_grad` raises `CTX302`.
 
 ```cortex
 set x to tensor([[1, 2, 3]], null, null, true)
