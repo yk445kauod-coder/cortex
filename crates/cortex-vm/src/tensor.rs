@@ -70,6 +70,7 @@ enum NodeOp {
         padding: usize,
     },
     Sum(Option<usize>),
+    Max(Option<usize>),
     Reshape,
     Transpose,
     Permute(Vec<usize>),
@@ -678,6 +679,129 @@ impl Tensor {
         Self::new(data, shape, self.dtype)
     }
 
+    /// Mean over one axis, or over every element. Built from [`Tensor::sum`] and
+    /// a scalar division so the existing sum/div gradients are reused.
+    pub fn mean(&self, axis: Option<usize>) -> Result<Self, String> {
+        let count = match axis {
+            Some(axis) => {
+                if axis >= self.ndim() {
+                    return Err(format!(
+                        "mean axis {axis} is out of range for {:?}",
+                        self.shape
+                    ));
+                }
+                self.shape[axis]
+            }
+            None => self.numel(),
+        };
+        if count == 0 {
+            return Err(match axis {
+                Some(axis) => format!("mean over empty axis {axis} of {:?}", self.shape),
+                None => "mean of an empty tensor".to_string(),
+            });
+        }
+        let dtype = if self.dtype == DType::I64 {
+            DType::F64
+        } else {
+            self.dtype
+        };
+        let total = self.sum(axis)?;
+        if total.numel() == 0 {
+            return Ok(total.map_values(|value| value / count as f64));
+        }
+        let divisor = Self::new(vec![count as f64], Vec::new(), dtype)?;
+        total.broadcast_binary(&divisor, "div")
+    }
+
+    /// Maximum over one axis, or over every element.
+    ///
+    /// Values only. `tensor_grad` splits the incoming gradient evenly between
+    /// positions that tie for the maximum, so each reduction group still
+    /// receives the full gradient.
+    pub fn max(&self, axis: Option<usize>) -> Result<Self, String> {
+        let result = self.max_raw(axis)?;
+        Ok(result.record(NodeOp::Max(axis), vec![self.clone()]))
+    }
+
+    fn max_raw(&self, axis: Option<usize>) -> Result<Self, String> {
+        let Some(axis) = axis else {
+            if self.numel() == 0 {
+                return Err("max of an empty tensor".to_string());
+            }
+            let mut best = f64::NEG_INFINITY;
+            for value in &self.data {
+                if *value > best {
+                    best = *value;
+                }
+            }
+            return Self::new(vec![best], Vec::new(), self.dtype);
+        };
+        if axis >= self.ndim() {
+            return Err(format!(
+                "max axis {axis} is out of range for {:?}",
+                self.shape
+            ));
+        }
+        if self.shape[axis] == 0 {
+            return Err(format!("max over empty axis {axis} of {:?}", self.shape));
+        }
+        let mut shape = self.shape.clone();
+        shape.remove(axis);
+        let mut data = vec![f64::NEG_INFINITY; shape.iter().product()];
+        for (linear, value) in self.data.iter().enumerate() {
+            let mut index = unravel(linear, &self.shape);
+            index.remove(axis);
+            let slot = &mut data[ravel(&index, &shape)];
+            if *value > *slot {
+                *slot = *value;
+            }
+        }
+        Self::new(data, shape, self.dtype)
+    }
+
+    /// Index of the maximum over one axis, or over the flattened tensor.
+    ///
+    /// Returns `DType::I64` indices and never records an autograd node. Ties and
+    /// NaN positions resolve to the first occurrence.
+    pub fn argmax(&self, axis: Option<usize>) -> Result<Self, String> {
+        let Some(axis) = axis else {
+            if self.numel() == 0 {
+                return Err("argmax of an empty tensor".to_string());
+            }
+            let mut best = 0;
+            for (index, value) in self.data.iter().enumerate() {
+                if *value > self.data[best] {
+                    best = index;
+                }
+            }
+            return Self::new(vec![best as f64], Vec::new(), DType::I64);
+        };
+        if axis >= self.ndim() {
+            return Err(format!(
+                "argmax axis {axis} is out of range for {:?}",
+                self.shape
+            ));
+        }
+        if self.shape[axis] == 0 {
+            return Err(format!("argmax over empty axis {axis} of {:?}", self.shape));
+        }
+        let mut shape = self.shape.clone();
+        shape.remove(axis);
+        let mut data = vec![0.0; shape.iter().product()];
+        let mut best = vec![f64::NEG_INFINITY; data.len()];
+        for (linear, value) in self.data.iter().enumerate() {
+            let mut index = unravel(linear, &self.shape);
+            let position = index[axis];
+            index.remove(axis);
+            let slot = ravel(&index, &shape);
+            if *value > best[slot] {
+                best[slot] = *value;
+                data[slot] = position as f64;
+            }
+        }
+        Self::new(data, shape, DType::I64)
+    }
+
     pub fn slice_axis(&self, axis: usize, start: isize, end: isize) -> Result<Self, String> {
         let (result, start) = self.slice_axis_raw(axis, start, end)?;
         Ok(result.record(NodeOp::Slice { axis, start }, vec![self.clone()]))
@@ -1140,6 +1264,33 @@ impl Node {
                 ]
             }
             NodeOp::Sum(axis) => vec![expand_sum(grad, self.parents[0].shape(), *axis)],
+            NodeOp::Max(axis) => {
+                let parent = &self.parents[0];
+                let maxima = parent.max_raw(*axis).unwrap_or_else(|_| parent.clone());
+                let mut ties = vec![0usize; maxima.numel()];
+                let mut slots = Vec::with_capacity(parent.numel());
+                for linear in 0..parent.numel() {
+                    let mut index = unravel(linear, parent.shape());
+                    if let Some(axis) = axis {
+                        index.remove(*axis);
+                    }
+                    let slot = ravel(&index, maxima.shape());
+                    slots.push(slot);
+                    if parent.data()[linear] == maxima.data()[slot] {
+                        ties[slot] += 1;
+                    }
+                }
+                let mut data = vec![0.0; parent.numel()];
+                for (linear, slot) in slots.iter().enumerate() {
+                    if parent.data()[linear] == maxima.data()[*slot] {
+                        data[linear] = grad.data()[*slot] / ties[*slot] as f64;
+                    }
+                }
+                vec![
+                    Tensor::new(data, parent.shape().to_vec(), parent.dtype())
+                        .unwrap_or_else(|_| grad.clone()),
+                ]
+            }
             NodeOp::Reshape => vec![
                 grad.reshape_raw(
                     &self.parents[0]
@@ -1561,6 +1712,100 @@ mod tests {
         assert_eq!(rows.data(), &[3.0, 4.0, 3.0, 4.0]);
         let grad = rows.sum(None).unwrap().grad(&table).unwrap();
         assert_eq!(grad.data(), &[0.0, 0.0, 2.0, 2.0]);
+    }
+
+    #[test]
+    fn mean_max_and_argmax_reduce_every_axis() {
+        let tensor = Tensor::new((1..=6).map(f64::from).collect(), vec![2, 3], DType::F64).unwrap();
+        assert_eq!(tensor.mean(None).unwrap().scalar_value(), Some(3.5));
+        assert_eq!(tensor.mean(Some(0)).unwrap().data(), &[2.5, 3.5, 4.5]);
+        assert_eq!(tensor.mean(Some(1)).unwrap().data(), &[2.0, 5.0]);
+        assert_eq!(tensor.mean(Some(1)).unwrap().shape(), &[2]);
+
+        assert_eq!(tensor.max(None).unwrap().scalar_value(), Some(6.0));
+        assert_eq!(tensor.max(Some(0)).unwrap().data(), &[4.0, 5.0, 6.0]);
+        assert_eq!(tensor.max(Some(1)).unwrap().data(), &[3.0, 6.0]);
+
+        let argmax = tensor.argmax(None).unwrap();
+        assert_eq!(argmax.dtype(), DType::I64);
+        assert_eq!(argmax.scalar_value(), Some(5.0));
+        assert!(!argmax.requires_grad());
+        assert_eq!(tensor.argmax(Some(0)).unwrap().data(), &[1.0, 1.0, 1.0]);
+        assert_eq!(tensor.argmax(Some(1)).unwrap().data(), &[2.0, 2.0]);
+
+        let ties = Tensor::new(vec![1.0, 4.0, 4.0, 2.0], vec![2, 2], DType::F64).unwrap();
+        assert_eq!(ties.max(Some(1)).unwrap().data(), &[4.0, 4.0]);
+        assert_eq!(ties.argmax(Some(1)).unwrap().data(), &[1.0, 0.0]);
+    }
+
+    #[test]
+    fn reductions_reject_bad_axes_and_empty_dimensions() {
+        let tensor = Tensor::new((1..=6).map(f64::from).collect(), vec![2, 3], DType::F64).unwrap();
+        for result in [
+            tensor.mean(Some(2)),
+            tensor.max(Some(2)),
+            tensor.argmax(Some(2)),
+        ] {
+            assert!(result.is_err());
+        }
+        let empty = Tensor::new(Vec::new(), vec![0, 3], DType::F64).unwrap();
+        assert!(empty.mean(None).is_err());
+        assert!(empty.mean(Some(0)).is_err());
+        assert!(empty.max(None).is_err());
+        assert!(empty.max(Some(0)).is_err());
+        assert!(empty.argmax(None).is_err());
+        assert!(empty.argmax(Some(0)).is_err());
+        assert_eq!(empty.max(Some(1)).unwrap().shape(), &[0]);
+        assert_eq!(empty.mean(Some(1)).unwrap().shape(), &[0]);
+        assert_eq!(empty.argmax(Some(1)).unwrap().shape(), &[0]);
+    }
+
+    #[test]
+    fn mean_max_and_softmax_have_correct_gradients() {
+        let x = Tensor::new(vec![1.0, 2.0, 3.0, 4.0], vec![2, 2], DType::F64)
+            .unwrap()
+            .as_leaf();
+        let row_mean = x.mean(Some(1)).unwrap();
+        assert_eq!(row_mean.data(), &[1.5, 3.5]);
+        assert_eq!(
+            row_mean.sum(None).unwrap().grad(&x).unwrap().data(),
+            &[0.5, 0.5, 0.5, 0.5]
+        );
+        assert_eq!(
+            x.mean(None).unwrap().grad(&x).unwrap().data(),
+            &[0.25, 0.25, 0.25, 0.25]
+        );
+
+        let row_max = x.max(Some(1)).unwrap();
+        assert_eq!(row_max.data(), &[2.0, 4.0]);
+        assert_eq!(
+            row_max.sum(None).unwrap().grad(&x).unwrap().data(),
+            &[0.0, 1.0, 0.0, 1.0]
+        );
+
+        let ties = Tensor::new(vec![3.0, 3.0, 1.0], vec![1, 3], DType::F64)
+            .unwrap()
+            .as_leaf();
+        assert_eq!(
+            ties.max(None).unwrap().grad(&ties).unwrap().data(),
+            &[0.5, 0.5, 0.0]
+        );
+
+        let logits = Tensor::new(vec![0.0, 0.0], vec![1, 2], DType::F64)
+            .unwrap()
+            .as_leaf();
+        let weights = Tensor::new(vec![1.0, 3.0], vec![1, 2], DType::F64).unwrap();
+        let weighted = logits
+            .softmax(1)
+            .unwrap()
+            .broadcast_binary(&weights, "mul")
+            .unwrap()
+            .sum(None)
+            .unwrap();
+        assert_eq!(weighted.scalar_value(), Some(2.0));
+        let grad = weighted.grad(&logits).unwrap();
+        assert!((grad.data()[0] + 0.5).abs() < 1e-12);
+        assert!((grad.data()[1] - 0.5).abs() < 1e-12);
     }
 
     #[test]

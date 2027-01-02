@@ -162,6 +162,22 @@ set q to tensor([[1.0]])
 show tensor_attention(q, q, q)             # scaled dot-product attention
 ```
 
+Reductions take an optional axis (`null` or omitted reduces everything):
+`tensor_sum`, `tensor_mean`, `tensor_max` and `tensor_argmax`. `tensor_softmax`
+normalises one axis, `tensor_slice` keeps a `start..end` range with negative
+bounds counted from the end, and `tensor_gather` selects rows by index.
+`tensor_argmax` returns `i64` indices and is detached; `tensor_max` splits its
+gradient evenly between tied maxima.
+
+```cortex
+set logits to tensor([[1, 2, 3], [4, 5, 6]])
+show tensor_to_list(tensor_mean(logits, 1))      # [2.0, 5.0]
+show tensor_to_list(tensor_max(logits, 0))       # [4.0, 5.0, 6.0]
+show tensor_to_list(tensor_argmax(logits, 1))    # [2, 2]
+show tensor_to_list(tensor_softmax(logits, 1))   # each row sums to 1
+show tensor_to_list(tensor_gather(logits, [1]))  # [[4.0, 5.0, 6.0]]
+```
+
 Differentiable leaves are created with `tensor(value, shape, dtype, true)`;
 `tensor_grad(loss, leaf)` returns the gradient of any expression built from that
 leaf. `nn_*` builds a model from layers, `nn_parameters` exposes the leaves and

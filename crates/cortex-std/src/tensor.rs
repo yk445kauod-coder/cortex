@@ -275,6 +275,122 @@ pub fn sum(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
     Ok(alloc(vm, result))
 }
 
+/// `tensor_mean(value[, axis])` averages every element or one axis.
+pub fn mean(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
+    let tensor = tensor_arg(vm, args, 0, "tensor_mean")?;
+    let axis = optional_axis(vm, args, 1, "tensor_mean")?;
+    let result = tensor
+        .mean(axis)
+        .map_err(|message| tensor_error(vm, message))?;
+    Ok(alloc(vm, result))
+}
+
+/// `tensor_max(value[, axis])` keeps the largest element per axis or overall.
+pub fn max(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
+    let tensor = tensor_arg(vm, args, 0, "tensor_max")?;
+    let axis = optional_axis(vm, args, 1, "tensor_max")?;
+    let result = tensor
+        .max(axis)
+        .map_err(|message| tensor_error(vm, message))?;
+    Ok(alloc(vm, result))
+}
+
+/// `tensor_argmax(value[, axis])` returns `i64` indices of the largest element.
+pub fn argmax(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
+    let tensor = tensor_arg(vm, args, 0, "tensor_argmax")?;
+    let axis = optional_axis(vm, args, 1, "tensor_argmax")?;
+    let result = tensor
+        .argmax(axis)
+        .map_err(|message| tensor_error(vm, message))?;
+    Ok(alloc(vm, result))
+}
+
+/// `tensor_softmax(value, axis)` normalises each slice along `axis`.
+pub fn softmax(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
+    let tensor = tensor_arg(vm, args, 0, "tensor_softmax")?;
+    let axis = required_axis(vm, args, 1, "tensor_softmax")?;
+    let result = tensor
+        .softmax(axis)
+        .map_err(|message| tensor_error(vm, message))?;
+    Ok(alloc(vm, result))
+}
+
+/// `tensor_slice(value, axis, start, end)` keeps `start..end` along `axis`.
+pub fn slice(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
+    let tensor = tensor_arg(vm, args, 0, "tensor_slice")?;
+    let axis = required_axis(vm, args, 1, "tensor_slice")?;
+    let start = integer_arg(vm, args, 2, "tensor_slice")?;
+    let end = integer_arg(vm, args, 3, "tensor_slice")?;
+    let result = tensor
+        .slice_axis(axis, start, end)
+        .map_err(|message| tensor_error(vm, message))?;
+    Ok(alloc(vm, result))
+}
+
+/// `tensor_gather(value, indices)` selects rows by a list of integer indices.
+pub fn gather(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
+    let tensor = tensor_arg(vm, args, 0, "tensor_gather")?;
+    let indices = gather_indices(vm, args.get(1).copied())?;
+    let result = tensor
+        .gather_rows(&indices)
+        .map_err(|message| tensor_error(vm, message))?;
+    Ok(alloc(vm, result))
+}
+
+fn gather_indices(vm: &Vm, value: Option<Value>) -> Result<Vec<usize>, RuntimeError> {
+    let Some(Value::Obj(id)) = value else {
+        return Err(type_error(
+            vm,
+            "tensor_gather indices must be a list of integers",
+        ));
+    };
+    let Object::List(items) = vm.heap_get(id) else {
+        return Err(type_error(
+            vm,
+            "tensor_gather indices must be a list of integers",
+        ));
+    };
+    items
+        .iter()
+        .map(|item| match item {
+            Value::Int(index) => usize::try_from(*index).map_err(|_| {
+                tensor_error(
+                    vm,
+                    format!("tensor_gather index {index} must be non-negative"),
+                )
+            }),
+            _ => Err(type_error(vm, "tensor_gather indices must be integers")),
+        })
+        .collect()
+}
+
+fn optional_axis(
+    vm: &Vm,
+    args: &[Value],
+    index: usize,
+    name: &str,
+) -> Result<Option<usize>, RuntimeError> {
+    match args.get(index) {
+        Some(Value::Null) | None => Ok(None),
+        Some(Value::Int(axis)) => usize::try_from(*axis)
+            .map(Some)
+            .map_err(|_| tensor_error(vm, format!("{name} axis must be non-negative"))),
+        Some(_) => Err(type_error(vm, &format!("{name} axis must be an integer"))),
+    }
+}
+
+fn required_axis(vm: &Vm, args: &[Value], index: usize, name: &str) -> Result<usize, RuntimeError> {
+    optional_axis(vm, args, index, name)?
+        .ok_or_else(|| tensor_error(vm, format!("{name} expects an axis")))
+}
+
+fn integer_arg(vm: &Vm, args: &[Value], index: usize, name: &str) -> Result<isize, RuntimeError> {
+    match args.get(index) {
+        Some(Value::Int(value)) => Ok(*value as isize),
+        _ => Err(type_error(vm, &format!("{name} expects integer positions"))),
+    }
+}
+
 /// `tensor_astype(value, dtype)` converts the stored element type.
 pub fn astype(vm: &mut Vm, args: &[Value]) -> Result<Value, RuntimeError> {
     let tensor = tensor_arg(vm, args, 0, "tensor_astype")?;
