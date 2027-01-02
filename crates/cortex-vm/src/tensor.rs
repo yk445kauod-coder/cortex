@@ -394,86 +394,81 @@ impl Tensor {
         Ok(result.record(NodeOp::MatMul, vec![self.clone(), other.clone()]))
     }
 
+    /// Matrix product over the last two axes with NumPy broadcasting of the
+    /// leading (batch) axes. 1D operands follow the vector rules: a leading
+    /// vector loses its row axis, a trailing vector loses its column axis, and
+    /// two vectors produce a scalar.
     fn matmul_raw(&self, other: &Self) -> Result<Self, String> {
-        let (left, right) = (self.ndim(), other.ndim());
-        match (left, right) {
-            (2, 2) => {
-                let (m, k) = (self.shape[0], self.shape[1]);
-                if k != other.shape[0] {
-                    return Err(format!(
-                        "matmul shape mismatch: {:?} @ {:?}",
-                        self.shape, other.shape
-                    ));
-                }
-                let n = other.shape[1];
-                let mut data = vec![0.0; m * n];
-                for row in 0..m {
-                    for column in 0..n {
-                        let mut total = 0.0;
-                        for inner in 0..k {
-                            total += self.data[row * k + inner] * other.data[inner * n + column];
-                        }
-                        data[row * n + column] = total;
-                    }
-                }
-                Self::new(data, vec![m, n], promote(self.dtype, other.dtype))
-            }
-            (1, 2) => {
-                if self.shape[0] != other.shape[0] {
-                    return Err(format!(
-                        "matmul shape mismatch: {:?} @ {:?}",
-                        self.shape, other.shape
-                    ));
-                }
-                let n = other.shape[1];
-                let mut data = vec![0.0; n];
+        if self.ndim() == 0 || other.ndim() == 0 {
+            return Err(format!(
+                "matmul needs at least 1 dimension, got {:?} @ {:?}",
+                self.shape, other.shape
+            ));
+        }
+        let left_vector = self.ndim() == 1;
+        let right_vector = other.ndim() == 1;
+        let (m, k) = if left_vector {
+            (1, self.shape[0])
+        } else {
+            (self.shape[self.ndim() - 2], self.shape[self.ndim() - 1])
+        };
+        let (inner, n) = if right_vector {
+            (other.shape[0], 1)
+        } else {
+            (other.shape[other.ndim() - 2], other.shape[other.ndim() - 1])
+        };
+        if k != inner {
+            return Err(format!(
+                "matmul shape mismatch: {:?} @ {:?}",
+                self.shape, other.shape
+            ));
+        }
+        let left_batch = if left_vector {
+            &self.shape[..0]
+        } else {
+            &self.shape[..self.ndim() - 2]
+        };
+        let right_batch = if right_vector {
+            &other.shape[..0]
+        } else {
+            &other.shape[..other.ndim() - 2]
+        };
+        let batch = broadcast_batch(left_batch, right_batch).ok_or_else(|| {
+            format!(
+                "matmul batch shapes are not broadcastable: {:?} @ {:?}",
+                self.shape, other.shape
+            )
+        })?;
+        let batch_count = batch.iter().product::<usize>();
+        let count = batch_count
+            .checked_mul(m)
+            .and_then(|value| value.checked_mul(n))
+            .filter(|value| *value <= MAX_ELEMENTS)
+            .ok_or_else(|| format!("matmul output exceeds the {MAX_ELEMENTS} element limit"))?;
+        let mut data = vec![0.0; count];
+        for step in 0..batch_count {
+            let index = unravel(step, &batch);
+            let left_base = broadcast_offset(&index, left_batch) * m * k;
+            let right_base = broadcast_offset(&index, right_batch) * k * n;
+            for row in 0..m {
                 for column in 0..n {
                     let mut total = 0.0;
-                    for inner in 0..self.shape[0] {
-                        total += self.data[inner] * other.data[inner * n + column];
+                    for position in 0..k {
+                        total += self.data[left_base + row * k + position]
+                            * other.data[right_base + position * n + column];
                     }
-                    data[column] = total;
+                    data[step * m * n + row * n + column] = total;
                 }
-                Self::new(data, vec![n], promote(self.dtype, other.dtype))
             }
-            (2, 1) => {
-                let (m, k) = (self.shape[0], self.shape[1]);
-                if k != other.shape[0] {
-                    return Err(format!(
-                        "matmul shape mismatch: {:?} @ {:?}",
-                        self.shape, other.shape
-                    ));
-                }
-                let mut data = vec![0.0; m];
-                for row in 0..m {
-                    let mut total = 0.0;
-                    for inner in 0..k {
-                        total += self.data[row * k + inner] * other.data[inner];
-                    }
-                    data[row] = total;
-                }
-                Self::new(data, vec![m], promote(self.dtype, other.dtype))
-            }
-            (1, 1) => {
-                if self.shape[0] != other.shape[0] {
-                    return Err(format!(
-                        "matmul shape mismatch: {:?} @ {:?}",
-                        self.shape, other.shape
-                    ));
-                }
-                let total = self
-                    .data
-                    .iter()
-                    .zip(&other.data)
-                    .map(|(left, right)| left * right)
-                    .sum();
-                Self::new(vec![total], Vec::new(), promote(self.dtype, other.dtype))
-            }
-            _ => Err(format!(
-                "matmul expects 1D or 2D tensors, got {:?} @ {:?}",
-                self.shape, other.shape
-            )),
         }
+        let mut shape = batch;
+        if !left_vector {
+            shape.push(m);
+        }
+        if !right_vector {
+            shape.push(n);
+        }
+        Self::new(data, shape, promote(self.dtype, other.dtype))
     }
 
     pub fn relu(&self) -> Self {
@@ -1428,47 +1423,69 @@ impl Node {
 }
 
 fn matmul_backward(grad: &Tensor, left: &Tensor, right: &Tensor) -> (Tensor, Tensor) {
-    match (left.ndim(), right.ndim()) {
-        (2, 2) => (
-            grad.matmul_raw(&right.transpose_raw())
-                .unwrap_or_else(|_| grad.clone()),
-            left.transpose_raw()
-                .matmul_raw(grad)
-                .unwrap_or_else(|_| grad.clone()),
-        ),
-        (1, 2) => (
-            grad.matmul_raw(&right.transpose_raw())
-                .unwrap_or_else(|_| grad.clone()),
-            outer(left, grad),
-        ),
-        (2, 1) => (
-            outer(grad, right),
-            left.transpose_raw()
-                .matmul_raw(grad)
-                .unwrap_or_else(|_| grad.clone()),
-        ),
-        _ => (
-            grad.broadcast_binary_raw(right, "mul")
-                .unwrap_or_else(|_| grad.clone()),
-            grad.broadcast_binary_raw(left, "mul")
-                .unwrap_or_else(|_| grad.clone()),
-        ),
-    }
+    let left_matrix = promote_vector(left, true);
+    let right_matrix = promote_vector(right, false);
+    let left_rank = left_matrix.ndim();
+    let right_rank = right_matrix.ndim();
+    let (m, n) = (
+        left_matrix.shape()[left_rank - 2],
+        right_matrix.shape()[right_rank - 1],
+    );
+    let batch = broadcast_batch(
+        &left_matrix.shape()[..left_rank - 2],
+        &right_matrix.shape()[..right_rank - 2],
+    )
+    .unwrap_or_default();
+    let mut grad_shape = batch;
+    grad_shape.push(m);
+    grad_shape.push(n);
+    let grad = reshape_to(grad, &grad_shape);
+    let left_grad = grad
+        .matmul_raw(&swap_last_two(&right_matrix))
+        .map(|value| reduce_to_shape(&value, left_matrix.shape()))
+        .map(|value| reshape_to(&value, left.shape()))
+        .unwrap_or_else(|_| grad.clone());
+    let right_grad = swap_last_two(&left_matrix)
+        .matmul_raw(&grad)
+        .map(|value| reduce_to_shape(&value, right_matrix.shape()))
+        .map(|value| reshape_to(&value, right.shape()))
+        .unwrap_or_else(|_| grad.clone());
+    (left_grad, right_grad)
 }
 
-fn outer(left: &Tensor, right: &Tensor) -> Tensor {
-    let mut data = Vec::with_capacity(left.numel() * right.numel());
-    for left in left.data() {
-        for right in right.data() {
-            data.push(left * right);
-        }
+/// Views a 1D operand as the `[1, K]` or `[K, 1]` matrix it is promoted to.
+fn promote_vector(tensor: &Tensor, leading: bool) -> Tensor {
+    if tensor.ndim() != 1 {
+        return tensor.clone();
     }
-    Tensor::new(
-        data,
-        vec![left.numel(), right.numel()],
-        promote(left.dtype(), right.dtype()),
-    )
-    .unwrap_or_else(|_| left.clone())
+    let k = tensor.shape()[0];
+    let shape = if leading { vec![1, k] } else { vec![k, 1] };
+    reshape_to(tensor, &shape)
+}
+
+fn reshape_to(tensor: &Tensor, shape: &[usize]) -> Tensor {
+    if tensor.shape() == shape {
+        return tensor.clone();
+    }
+    let dims: Vec<isize> = shape.iter().map(|dim| *dim as isize).collect();
+    tensor.reshape_raw(&dims).unwrap_or_else(|_| tensor.clone())
+}
+
+/// Swaps the last two axes, keeping any leading batch axes in place.
+fn swap_last_two(tensor: &Tensor) -> Tensor {
+    let rank = tensor.ndim();
+    if rank < 2 {
+        return tensor.clone();
+    }
+    let mut shape = tensor.shape().to_vec();
+    shape.swap(rank - 2, rank - 1);
+    let mut data = Vec::with_capacity(tensor.numel());
+    for linear in 0..tensor.numel() {
+        let mut index = unravel(linear, &shape);
+        index.swap(rank - 2, rank - 1);
+        data.push(tensor.data()[ravel(&index, tensor.shape())]);
+    }
+    Tensor::new(data, shape, tensor.dtype()).unwrap_or_else(|_| tensor.clone())
 }
 
 fn reduce_to_shape(grad: &Tensor, shape: &[usize]) -> Tensor {
@@ -1598,6 +1615,50 @@ fn broadcast_shape(left: &[usize], right: &[usize]) -> Result<Vec<usize>, String
         *slot = left_dim.max(right_dim);
     }
     Ok(shape)
+}
+
+/// Broadcasts the leading batch axes of two matmul operands. Unlike
+/// `broadcast_shape`, a zero-length axis wins over a length of one, so empty
+/// batches stay empty.
+fn broadcast_batch(left: &[usize], right: &[usize]) -> Option<Vec<usize>> {
+    let rank = left.len().max(right.len());
+    let mut shape = Vec::with_capacity(rank);
+    for position in 0..rank {
+        let left_dim = left
+            .len()
+            .checked_sub(rank - position)
+            .map_or(1, |index| left[index]);
+        let right_dim = right
+            .len()
+            .checked_sub(rank - position)
+            .map_or(1, |index| right[index]);
+        let dim = if left_dim == right_dim {
+            left_dim
+        } else if left_dim == 1 {
+            right_dim
+        } else if right_dim == 1 {
+            left_dim
+        } else {
+            return None;
+        };
+        shape.push(dim);
+    }
+    Some(shape)
+}
+
+/// Flat index into a batch axis list for one position of the broadcast batch.
+fn broadcast_offset(index: &[usize], shape: &[usize]) -> usize {
+    let start = index.len() - shape.len();
+    let mut linear = 0;
+    for (position, dim) in shape.iter().enumerate() {
+        let value = if *dim == 1 {
+            0
+        } else {
+            index[start + position]
+        };
+        linear = linear * dim + value;
+    }
+    linear
 }
 
 fn broadcast_strides(shape: &[usize], target: &[usize]) -> Vec<usize> {
@@ -1912,8 +1973,108 @@ mod tests {
                 .is_err()
         );
         assert!(matrix.matmul(&matrix).is_err());
-        let cube = Tensor::new(vec![0.0; 8], vec![2, 2, 2], DType::F64).unwrap();
-        assert!(cube.matmul(&cube).is_err());
+        let cube = Tensor::new((0..8).map(f64::from).collect(), vec![2, 2, 2], DType::F64).unwrap();
+        let batched = cube.matmul(&cube).unwrap();
+        assert_eq!(batched.shape(), &[2, 2, 2]);
+        assert_eq!(
+            batched.data(),
+            &[2.0, 3.0, 6.0, 11.0, 46.0, 55.0, 66.0, 79.0]
+        );
+    }
+
+    #[test]
+    fn matmul_broadcasts_batch_dimensions() {
+        let left = Tensor::new(
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 1.0, 0.0, 1.0],
+            vec![2, 2, 3],
+            DType::F64,
+        )
+        .unwrap();
+        let identity = Tensor::new(
+            vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            vec![2, 3, 2],
+            DType::F64,
+        )
+        .unwrap();
+        let flat = Tensor::new(vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0], vec![3, 2], DType::F64).unwrap();
+        let batched = left.matmul(&identity).unwrap();
+        assert_eq!(batched.shape(), &[2, 2, 2]);
+        assert_eq!(
+            batched.data(),
+            &[4.0, 5.0, 10.0, 11.0, 24.0, 24.0, 2.0, 2.0]
+        );
+        let shared = left.matmul(&flat).unwrap();
+        assert_eq!(shared.shape(), &[2, 2, 2]);
+        assert_eq!(shared.data(), &[4.0, 5.0, 10.0, 11.0, 16.0, 17.0, 2.0, 1.0]);
+
+        let plane =
+            Tensor::new(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], vec![2, 3], DType::F64).unwrap();
+        let trailing = plane.matmul(&identity).unwrap();
+        assert_eq!(trailing.shape(), &[2, 2, 2]);
+        assert_eq!(
+            trailing.data(),
+            &[4.0, 5.0, 10.0, 11.0, 6.0, 6.0, 15.0, 15.0]
+        );
+
+        let stacked = Tensor::new(
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+            vec![2, 1, 2, 2],
+            DType::F64,
+        )
+        .unwrap();
+        let shared = Tensor::new(
+            vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            vec![1, 2, 2, 2],
+            DType::F64,
+        )
+        .unwrap();
+        let broadcast = stacked.matmul(&shared).unwrap();
+        assert_eq!(broadcast.shape(), &[2, 2, 2, 2]);
+        assert_eq!(
+            broadcast.data(),
+            &[
+                1.0, 2.0, 3.0, 4.0, 3.0, 3.0, 7.0, 7.0, 5.0, 6.0, 7.0, 8.0, 11.0, 11.0, 15.0, 15.0
+            ]
+        );
+
+        let vector = Tensor::new(vec![1.0, 2.0], vec![2], DType::F64).unwrap();
+        let unit = Tensor::new(
+            vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            vec![2, 2, 2],
+            DType::F64,
+        )
+        .unwrap();
+        let rows = vector.matmul(&unit).unwrap();
+        assert_eq!(rows.shape(), &[2, 2]);
+        assert_eq!(rows.data(), &[1.0, 2.0, 3.0, 3.0]);
+        let ones = Tensor::new(vec![1.0; 3], vec![3], DType::F64).unwrap();
+        let columns = left.matmul(&ones).unwrap();
+        assert_eq!(columns.shape(), &[2, 2]);
+        assert_eq!(columns.data(), &[6.0, 15.0, 24.0, 2.0]);
+        let batch = Tensor::new(vec![1.0, 2.0, 3.0, 4.0], vec![2, 2], DType::F64).unwrap();
+        let reduced = batch.matmul(&vector).unwrap();
+        assert_eq!(reduced.shape(), &[2]);
+        assert_eq!(reduced.data(), &[5.0, 11.0]);
+    }
+
+    #[test]
+    fn matmul_rejects_incompatible_shapes() {
+        let inner = Tensor::new(vec![0.0; 6], vec![2, 3], DType::F64).unwrap();
+        let other = Tensor::new(vec![0.0; 8], vec![4, 2], DType::F64).unwrap();
+        let error = inner.matmul(&other).unwrap_err();
+        assert_eq!(error, "matmul shape mismatch: [2, 3] @ [4, 2]");
+
+        let batched = Tensor::new(vec![0.0; 12], vec![2, 2, 3], DType::F64).unwrap();
+        let clash = Tensor::new(vec![0.0; 18], vec![3, 3, 2], DType::F64).unwrap();
+        let error = batched.matmul(&clash).unwrap_err();
+        assert_eq!(
+            error,
+            "matmul batch shapes are not broadcastable: [2, 2, 3] @ [3, 3, 2]"
+        );
+
+        let vector = Tensor::new(vec![0.0; 3], vec![3], DType::F64).unwrap();
+        assert!(vector.matmul(&inner).is_err());
+        assert!(Tensor::scalar(1.0).matmul(&vector).is_err());
     }
 
     #[test]
@@ -2078,6 +2239,143 @@ mod tests {
                 (loss, x)
             },
             &data,
+            1e-5,
+        );
+    }
+
+    #[test]
+    fn matmul_gradients_reduce_batch_broadcasts() {
+        let weight = Tensor::new(
+            vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            vec![2, 3, 2],
+            DType::F64,
+        )
+        .unwrap();
+        let data = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 1.0, 0.0, 1.0];
+        let input = Tensor::new(data.to_vec(), vec![2, 2, 3], DType::F64)
+            .unwrap()
+            .as_leaf();
+        let loss = input.matmul(&weight).unwrap().sum(None).unwrap();
+        let grad = loss.grad(&input).unwrap();
+        assert_eq!(grad.shape(), &[2, 2, 3]);
+        assert_eq!(
+            grad.data(),
+            &[1.0, 1.0, 2.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0]
+        );
+        let weight_leaf = weight.as_leaf();
+        let loss = input
+            .detach()
+            .matmul(&weight_leaf)
+            .unwrap()
+            .sum(None)
+            .unwrap();
+        let grad = loss.grad(&weight_leaf).unwrap();
+        assert_eq!(grad.shape(), &[2, 3, 2]);
+        assert_eq!(
+            grad.data(),
+            &[5.0, 5.0, 7.0, 7.0, 9.0, 9.0, 8.0, 8.0, 8.0, 8.0, 10.0, 10.0]
+        );
+
+        let flat = Tensor::new(vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0], vec![3, 2], DType::F64)
+            .unwrap()
+            .as_leaf();
+        let loss = input.detach().matmul(&flat).unwrap().sum(None).unwrap();
+        let grad = loss.grad(&flat).unwrap();
+        assert_eq!(grad.shape(), &[3, 2]);
+        assert_eq!(grad.data(), &[13.0, 13.0, 15.0, 15.0, 19.0, 19.0]);
+
+        let stacked = Tensor::new(
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+            vec![2, 1, 2, 2],
+            DType::F64,
+        )
+        .unwrap()
+        .as_leaf();
+        let shared = Tensor::new(
+            vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            vec![1, 2, 2, 2],
+            DType::F64,
+        )
+        .unwrap()
+        .as_leaf();
+        let loss = stacked.matmul(&shared).unwrap().sum(None).unwrap();
+        let grad = loss.grad(&stacked).unwrap();
+        assert_eq!(grad.shape(), &[2, 1, 2, 2]);
+        assert_eq!(grad.data(), &[3.0; 8]);
+        let grad = loss.grad(&shared).unwrap();
+        assert_eq!(grad.shape(), &[1, 2, 2, 2]);
+        assert_eq!(
+            grad.data(),
+            &[16.0, 16.0, 20.0, 20.0, 16.0, 16.0, 20.0, 20.0]
+        );
+
+        let vector = Tensor::new(vec![1.0, 2.0], vec![2], DType::F64)
+            .unwrap()
+            .as_leaf();
+        let unit = Tensor::new(
+            vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            vec![2, 2, 2],
+            DType::F64,
+        )
+        .unwrap();
+        let loss = vector.matmul(&unit).unwrap().sum(None).unwrap();
+        let grad = loss.grad(&vector).unwrap();
+        assert_eq!(grad.shape(), &[2]);
+        assert_eq!(grad.data(), &[3.0, 3.0]);
+
+        let ones = Tensor::new(vec![1.0; 3], vec![3], DType::F64)
+            .unwrap()
+            .as_leaf();
+        let loss = input.detach().matmul(&ones).unwrap().sum(None).unwrap();
+        let grad = loss.grad(&ones).unwrap();
+        assert_eq!(grad.shape(), &[3]);
+        assert_eq!(grad.data(), &[13.0, 15.0, 19.0]);
+    }
+
+    #[test]
+    fn numeric_gradient_matches_batched_matmul() {
+        let weights = [
+            1.0, 2.0, -1.0, 0.5, 3.0, -2.0, 1.5, 0.25, -0.5, 1.0, 2.0, 0.5, -1.5, 4.0, 0.75, -0.25,
+        ];
+        let right = Tensor::new(
+            vec![1.0, 0.5, -0.5, 2.0, 0.25, 1.0, -1.0, 0.5],
+            vec![1, 2, 2, 2],
+            DType::F64,
+        )
+        .unwrap();
+        let weight = Tensor::new(weights.to_vec(), vec![2, 2, 2, 2], DType::F64).unwrap();
+        let data = [1.0, -2.0, 0.5, 3.0, -1.5, 0.25, 2.0, 1.0];
+        assert_numeric_gradient(
+            |values| {
+                let left = Tensor::new(values.to_vec(), vec![2, 1, 2, 2], DType::F64)
+                    .unwrap()
+                    .as_leaf();
+                let product = left.matmul(&right).unwrap();
+                let loss = product
+                    .broadcast_binary(&weight, "mul")
+                    .unwrap()
+                    .sum(None)
+                    .unwrap();
+                (loss, left)
+            },
+            &data,
+            1e-5,
+        );
+        assert_numeric_gradient(
+            |values| {
+                let right = Tensor::new(values.to_vec(), vec![1, 2, 2, 2], DType::F64)
+                    .unwrap()
+                    .as_leaf();
+                let left = Tensor::new(data.to_vec(), vec![2, 1, 2, 2], DType::F64).unwrap();
+                let product = left.matmul(&right).unwrap();
+                let loss = product
+                    .broadcast_binary(&weight, "mul")
+                    .unwrap()
+                    .sum(None)
+                    .unwrap();
+                (loss, right)
+            },
+            &[1.0, 0.5, -0.5, 2.0, 0.25, 1.0, -1.0, 0.5],
             1e-5,
         );
     }
