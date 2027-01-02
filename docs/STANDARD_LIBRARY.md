@@ -461,7 +461,7 @@ show x[[1, 0]]                  # 3.0
 | `tensor_to_list(value)` | Nested lists, with `i64` values as integers |
 | `tensor_reshape(value, shape)` | Reshaped copy; one `-1` is allowed |
 | `tensor_transpose(value[, axes])` | Reverse axes, or apply an explicit permutation |
-| `tensor_matmul(left, right)` | Matrix/vector product; same as `left @ right` |
+| `tensor_matmul(left, right)` | Batched matrix product over the last two axes; same as `left @ right` |
 | `tensor_relu(value)` | Elementwise `max(0, x)` |
 | `tensor_sigmoid(value)` | Logistic function |
 | `tensor_tanh(value)` | Hyperbolic tangent |
@@ -488,7 +488,13 @@ show x[[1, 0]]                  # 3.0
 | `tensor_conv2d(input, weight[, bias][, stride][, padding])` | 2D convolution over `[H, W, C]` with weight `[K, K, C, O]` |
 
 Operators `+ - * / // % **` broadcast a tensor against a number or another
-tensor with NumPy rules. `@` is matrix multiplication for 1D and 2D tensors.
+tensor with NumPy rules. `@` multiplies the last two axes of each operand and
+broadcasts the leading batch axes, so `[B, M, K] @ [B, K, N]` gives
+`[B, M, N]`, `[B, 1, M, K] @ [1, C, K, N]` gives `[B, C, M, N]`, and an operand
+without batch axes multiplies every batch of the other side. A leading 1D
+operand is a row vector, a trailing 1D operand is a column vector, and two 1D
+operands multiply to a scalar: `[K] @ [K, N]` gives `[N]`, `[M, K] @ [K]` gives
+`[M]`, and `[K] @ [K]` gives a scalar.
 `t[start:end]` slices the first axis (negative bounds count from the end).
 `len(t)` is the first dimension, `for row in t` yields sub-tensors (or scalars
 for a 1D tensor), and `type(t)` is `"tensor"`. Shape mismatches raise `CTX302`;
@@ -518,7 +524,9 @@ Pass `true` as the fourth argument to `tensor(...)` to make a differentiable
 leaf. Every arithmetic, matmul, `relu`, `sum`, `mean`, `max`, `softmax`, slice,
 gather, reshape, transpose and astype operation then records a graph.
 `tensor_grad(loss, leaf)` returns the gradient; calling it with tensors that
-were not built with `requires_grad` raises `CTX302`.
+were not built with `requires_grad` raises `CTX302`. A matmul gradient is summed
+over the batch axes that `@` broadcast and reshaped back to each operand's own
+shape, so vector operands get vector gradients.
 
 ```cortex
 set x to tensor([[1, 2, 3]], null, null, true)

@@ -162,6 +162,21 @@ set q to tensor([[1.0]])
 show tensor_attention(q, q, q)             # scaled dot-product attention
 ```
 
+`@` multiplies the last two axes and broadcasts the leading batch axes, so
+`[B, M, K] @ [B, K, N]` is `[B, M, N]`, `[B, 1, M, K] @ [1, C, K, N]` is
+`[B, C, M, N]`, and `[B, M, K] @ [K, N]` multiplies the shared matrix into every
+batch. A leading 1D operand acts as a row vector, a trailing one as a column
+vector: `[K] @ [B, K, N]` is `[B, N]`, `[B, M, K] @ [K]` is `[B, M]`, and
+`[K] @ [K]` is a scalar. Gradients of a broadcast `@` are summed back over the
+broadcast batch axes and reshaped to each operand's own shape.
+
+```cortex
+set batch to tensor([[[1, 2], [3, 4]], [[5, 6], [7, 8]]])
+set shared to tensor([[1, 0], [0, 1]])
+show tensor_shape(batch @ shared)          # [2, 2, 2]
+show tensor_to_list(tensor([1, 2]) @ batch)  # [[7.0, 10.0], [19.0, 22.0]]
+```
+
 Reductions take an optional axis (`null` or omitted reduces everything):
 `tensor_sum`, `tensor_mean`, `tensor_max` and `tensor_argmax`. `tensor_softmax`
 normalises one axis, `tensor_slice` keeps a `start..end` range with negative

@@ -116,6 +116,118 @@ try {
 }
 
 #[test]
+fn tensor_matmul_broadcasts_batches_and_vectors() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("batched.cortex");
+    std::fs::write(
+        &file,
+        r#"set a to tensor([[[1, 2, 3], [4, 5, 6]], [[7, 8, 9], [1, 0, 1]]])
+set b to tensor([[[1, 0], [0, 1], [1, 1]], [[1, 1], [1, 1], [1, 1]]])
+show tensor_shape(a @ b)
+show tensor_to_list(a @ b)
+show tensor_to_list(a @ tensor([[1, 0], [0, 1], [1, 1]]))
+set plane to tensor([[1, 2, 3], [4, 5, 6]])
+show tensor_shape(plane @ b)
+show tensor_to_list(plane @ b)
+set stacked to tensor([[[[1, 2], [3, 4]]], [[[5, 6], [7, 8]]]])
+set shared to tensor([[[[1, 0], [0, 1]], [[1, 1], [1, 1]]]])
+show tensor_shape(stacked @ shared)
+show tensor_to_list(stacked @ shared)
+set v to tensor([1, 2])
+set unit to tensor([[[1, 0], [0, 1]], [[1, 1], [1, 1]]])
+show tensor_shape(v @ unit)
+show tensor_to_list(v @ unit)
+show tensor_to_list(tensor([1, 1, 1]) @ b)
+show tensor_to_list(tensor([[1, 2], [3, 4]]) @ v)
+show tensor_to_list(v @ tensor([[1, 2], [3, 4]]))
+show tensor_to_list(v @ v)
+"#,
+    )
+    .unwrap();
+    let mut cmd = Command::cargo_bin("cortex").unwrap();
+    cmd.args(["run", file.to_str().unwrap()]);
+    cmd.assert().success().stdout(predicate::eq(
+        "[2, 2, 2]\n\
+[[[4.0, 5.0], [10.0, 11.0]], [[24.0, 24.0], [2.0, 2.0]]]\n\
+[[[4.0, 5.0], [10.0, 11.0]], [[16.0, 17.0], [2.0, 1.0]]]\n\
+[2, 2, 2]\n\
+[[[4.0, 5.0], [10.0, 11.0]], [[6.0, 6.0], [15.0, 15.0]]]\n\
+[2, 2, 2, 2]\n\
+[[[[1.0, 2.0], [3.0, 4.0]], [[3.0, 3.0], [7.0, 7.0]]], [[[5.0, 6.0], [7.0, 8.0]], [[11.0, 11.0], [15.0, 15.0]]]]\n\
+[2, 2]\n\
+[[1.0, 2.0], [3.0, 3.0]]\n\
+[[2.0, 2.0], [3.0, 3.0]]\n\
+[5.0, 11.0]\n\
+[7.0, 10.0]\n\
+5.0\n",
+    ));
+}
+
+#[test]
+fn tensor_matmul_batch_gradients_follow_operand_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("batched_grad.cortex");
+    std::fs::write(
+        &file,
+        r#"set x to tensor([[[1, 2, 3], [4, 5, 6]], [[7, 8, 9], [1, 0, 1]]], null, null, true)
+set w to tensor([[[1, 0], [0, 1], [1, 1]], [[1, 1], [1, 1], [1, 1]]])
+show tensor_to_list(tensor_grad(tensor_sum(x @ w), x))
+set s to tensor([[[[1, 2], [3, 4]]], [[[5, 6], [7, 8]]]], null, null, true)
+set r to tensor([[[[1, 0], [0, 1]], [[1, 1], [1, 1]]]], null, null, true)
+set loss to tensor_sum(s @ r)
+show tensor_to_list(tensor_grad(loss, s))
+show tensor_to_list(tensor_grad(loss, r))
+set v to tensor([1, 2], null, null, true)
+set unit to tensor([[[1, 0], [0, 1]], [[1, 1], [1, 1]]])
+show tensor_shape(tensor_grad(tensor_sum(v @ unit), v))
+show tensor_to_list(tensor_grad(tensor_sum(v @ unit), v))
+set k to tensor([1, 1, 1], null, null, true)
+show tensor_shape(tensor_grad(tensor_sum(x @ k), k))
+show tensor_to_list(tensor_grad(tensor_sum(x @ k), k))
+"#,
+    )
+    .unwrap();
+    let mut cmd = Command::cargo_bin("cortex").unwrap();
+    cmd.args(["run", file.to_str().unwrap()]);
+    cmd.assert().success().stdout(predicate::eq(
+        "[[[1.0, 1.0, 2.0], [1.0, 1.0, 2.0]], [[2.0, 2.0, 2.0], [2.0, 2.0, 2.0]]]\n\
+[[[[3.0, 3.0], [3.0, 3.0]]], [[[3.0, 3.0], [3.0, 3.0]]]]\n\
+[[[[16.0, 16.0], [20.0, 20.0]], [[16.0, 16.0], [20.0, 20.0]]]]\n\
+[2]\n\
+[3.0, 3.0]\n\
+[3]\n\
+[13.0, 15.0, 19.0]\n",
+    ));
+}
+
+#[test]
+fn tensor_matmul_rejects_incompatible_batch_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("batched_errors.cortex");
+    std::fs::write(
+        &file,
+        r#"set a to tensor([[[1, 2, 3], [4, 5, 6]], [[7, 8, 9], [1, 0, 1]]])
+try { a @ tensor([[[1, 2], [3, 4]]]) } catch e { show error_code(e) }
+try { a @ tensor([[[1, 2], [3, 4]]]) } catch e { show error_message(e) }
+set clash to tensor([[[1, 2], [3, 4], [5, 6]], [[1, 2], [3, 4], [5, 6]], [[1, 2], [3, 4], [5, 6]]])
+try { a @ clash } catch e { show error_code(e) }
+try { a @ clash } catch e { show error_message(e) }
+try { tensor([1, 2, 3]) @ a } catch e { show error_message(e) }
+"#,
+    )
+    .unwrap();
+    let mut cmd = Command::cargo_bin("cortex").unwrap();
+    cmd.args(["run", file.to_str().unwrap()]);
+    cmd.assert().success().stdout(predicate::eq(
+        "CTX302\n\
+matmul shape mismatch: [2, 2, 3] @ [1, 2, 2]\n\
+CTX302\n\
+matmul batch shapes are not broadcastable: [2, 2, 3] @ [3, 3, 2]\n\
+matmul shape mismatch: [3] @ [2, 2, 3]\n",
+    ));
+}
+
+#[test]
 fn astype_converts_dtype_and_rejects_unknown() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("astype.cortex");
